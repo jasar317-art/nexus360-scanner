@@ -4,9 +4,10 @@ import { icon } from './icons.js';
 import { FILTERS, blobToCanvas, detectQuad, defaultQuad, fullQuad, makeCanvas, scaleCanvas, orderQuad } from './vision.js';
 import * as P from './pages.js';
 import * as ocr from './ocr.js';
+import { registerSW } from 'virtual:pwa-register';
 
 const app = document.getElementById('app');
-const VERSION = '1.3.0';
+const VERSION = '1.4.0';
 
 // ---------- utilidades ----------
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -124,7 +125,7 @@ async function Home() {
   document.title = 'Nexus 360 Scanner';
   app.innerHTML = `
     <header class="bar home-bar">
-      <div class="brand"><img src="./icon.svg" alt="" width="34" height="34"><div><b>Nexus 360</b><span>Scanner</span></div></div>
+      <div class="brand"><img src="./icon.svg" alt="" width="34" height="34"><div><b>Nexus 360</b><span>Scanner <em class="ver">v${VERSION}</em></span></div></div>
       <button class="icon-btn" id="about" aria-label="Acerca de">${icon.info}</button>
     </header>
     <main class="content">
@@ -209,7 +210,47 @@ async function about() {
       ${standalone ? '' : '<li><b>Instalar:</b> en Android, menú ⋮ de Chrome → <i>Instalar app</i>. En iPhone, botón Compartir de Safari → <i>Agregar a pantalla de inicio</i>.</li>'}
       <li class="muted small">Si borras los datos del navegador o desinstalas la app, se borran también los documentos. Exporta a PDF lo importante.</li>
     </ul>
-    <div class="row end"><button class="btn primary" data-v="ok">Cerrar</button></div>`);
+    <div class="row end"><button class="btn ghost" id="checkUpd">Buscar actualización</button><button class="btn primary" data-v="ok">Cerrar</button></div>`, (wrap, close) => {
+    $('#checkUpd', wrap).onclick = () => { close(null); checkUpdate(); };
+  });
+}
+
+// ---------- actualizaciones ----------
+// La app se actualiza desde la misma liga. Al abrirla con internet busca una versión nueva y,
+// si la hay, muestra un aviso con el botón Actualizar. Los documentos no se pierden.
+let swReg = null, updateReady = false;
+const updateSW = registerSW({
+  immediate: true,
+  onNeedRefresh() { updateReady = true; showUpdateBanner(); },
+  onRegisteredSW(_url, r) {
+    swReg = r || null;
+    if (!r) return;
+    setInterval(() => r.update().catch(() => {}), 30 * 60 * 1000);
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible' && navigator.onLine) r.update().catch(() => {});
+    });
+  },
+});
+
+function showUpdateBanner() {
+  if ($('.update-banner')) return;
+  const b = document.createElement('div');
+  b.className = 'update-banner';
+  b.innerHTML = `<span><b>Hay una versión nueva de la app</b><small>Tus documentos se conservan</small></span>
+    <button class="btn primary">Actualizar</button>`;
+  $('button', b).onclick = () => { busy('Actualizando…'); updateSW(true); setTimeout(() => location.reload(), 4000); };
+  document.body.appendChild(b);
+}
+
+async function checkUpdate() {
+  if (!navigator.onLine) { toast('Necesitas internet para buscar actualizaciones'); return; }
+  if (!swReg) { toast('Abre la app desde el ícono instalado para buscar actualizaciones'); return; }
+  await withBusy('Buscando actualización…', async () => {
+    await swReg.update();
+    await new Promise(r => setTimeout(r, 2500));
+  });
+  if (updateReady || swReg.waiting || swReg.installing) showUpdateBanner();
+  else toast(`Ya tienes la versión más reciente (${VERSION})`);
 }
 
 // ---------- RECORTE (ajuste de esquinas) ----------

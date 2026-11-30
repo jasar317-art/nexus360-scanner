@@ -6,7 +6,8 @@ export default defineConfig({
   build: { target: 'es2020', chunkSizeWarningLimit: 2500 },
   plugins: [
     VitePWA({
-      registerType: 'autoUpdate',
+      registerType: 'prompt',
+      injectRegister: false,
       includeAssets: ['icon.svg', 'apple-touch-icon.png'],
       manifest: {
         name: 'Nexus 360 Scanner',

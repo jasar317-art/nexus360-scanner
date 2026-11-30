@@ -7,7 +7,7 @@ import * as ocr from './ocr.js';
 import { registerSW } from 'virtual:pwa-register';
 
 const app = document.getElementById('app');
-const VERSION = '2.0.0';
+const VERSION = '2.1.0';
 
 // ---------- utilidades ----------
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -705,7 +705,7 @@ async function DocScreen(state) {
     });
     $('#selAll').onclick = () => { if (sel.size === pages.length) sel.clear(); else pages.forEach(p => sel.add(p.id)); refresh(); };
     $('#selCancel').onclick = () => history.back();
-    $('#sShare').onclick = () => shareFlow([{ ...doc, pageIds: chosen().map(p => p.id) }], chosen());
+    $('#sShare').onclick = () => shareFlow([doc], chosen(), true);
     $('#sSplit').onclick = async () => {
       const list = chosen();
       const nums = list.map(p => pages.indexOf(p) + 1);
@@ -849,7 +849,7 @@ async function mergeInto(doc) {
 
 // ---------- COMPARTIR ----------
 // Un toque: arma el PDF y abre el menú del teléfono (WhatsApp, Correo, Drive…).
-async function shareFlow(docs, pagesOfSingle) {
+async function shareFlow(docs, pagesOfSingle, alreadyPicked = false) {
   const single = docs.length === 1;
   const v = await sheet(`
     <h3>Compartir ${single ? `“${esc(docs[0].name)}”` : `${docs.length} documentos`}</h3>
@@ -858,18 +858,62 @@ async function shareFlow(docs, pagesOfSingle) {
     ${single ? `<button class="menu-item" data-v="jpg">${icon.image}<span><b>Como imágenes JPG</b><small>Una imagen por página</small></span></button>` : ''}
     <p class="muted small">Después eliges la app (WhatsApp, Correo, Drive…) en el menú del teléfono.</p>`);
   if (!v) return;
+  // Con varias páginas, elegir cuáles se envían (todas marcadas de inicio).
+  if (single && !alreadyPicked) {
+    const all = pagesOfSingle || await P.loadPages(docs[0]);
+    if (all.length > 1) {
+      pagesOfSingle = await pickPages(all, v === 'jpg' ? 'imágenes' : 'páginas del PDF');
+      if (!pagesOfSingle) return;
+    } else pagesOfSingle = all;
+  }
   const light = v === 'wa';
   const files = await withBusy('Preparando…', async say => {
     const out = [];
     for (const d of docs) {
       const pages = single && pagesOfSingle ? pagesOfSingle : await P.loadPages(d);
       if (!pages.length) continue;
-      if (v === 'jpg') out.push(...await P.exportJpgs(d, pages, { light: false }));
+      const nums = single ? pages.map(p => d.pageIds.indexOf(p.id) + 1) : undefined;
+      if (v === 'jpg') out.push(...await P.exportJpgs(d, pages, { light: false, nums: nums?.every(n => n > 0) ? nums : undefined }));
       else out.push(await P.exportPdf(d, pages, { paper: P.prefs.paper, light }, say));
     }
     return out;
   });
   if (files?.length) deliver(files, single ? docs[0].name : 'Documentos');
+}
+
+// Cuadrícula de miniaturas para elegir qué páginas enviar.
+async function pickPages(pages, what) {
+  const urlsP = [];
+  for (const p of pages) { const b = await db.getBlob(p.thumbId); urlsP.push(b ? blobUrl(b) : ''); }
+  const sel = new Set(pages.map(p => p.id));
+  return new Promise(resolve => {
+    sheet(`
+      <div class="pick-head"><h3>¿Qué ${what} envías?</h3><button type="button" class="chip" id="ppAll">Ninguna</button></div>
+      <p class="muted small">Toca una página para quitarla o ponerla.</p>
+      <div class="grid pick-grid selecting">${pages.map((p, i) => `
+        <div class="tile sel" data-id="${p.id}">
+          <span class="tile-img">${urlsP[i] ? `<img src="${urlsP[i]}" alt="Página ${i + 1}">` : ''}</span>
+          <span class="tile-n">${i + 1}</span><span class="tile-check">${icon.check}</span>
+        </div>`).join('')}</div>
+      <div class="row end"><button class="btn ghost" data-v="">Cancelar</button>
+      <button class="btn primary" id="ppOk">${icon.share}<span>Enviar ${pages.length}</span></button></div>`, (wrap, close) => {
+      const refresh = () => {
+        $$('.tile', wrap).forEach(t => t.classList.toggle('sel', sel.has(t.dataset.id)));
+        const ok = $('#ppOk', wrap);
+        ok.disabled = !sel.size;
+        $('span', ok).textContent = sel.size ? `Enviar ${sel.size}` : 'Elige páginas';
+        $('#ppAll', wrap).textContent = sel.size === pages.length ? 'Ninguna' : 'Todas';
+      };
+      $('.pick-grid', wrap).onclick = e => {
+        const t = e.target.closest('.tile');
+        if (!t) return;
+        sel.has(t.dataset.id) ? sel.delete(t.dataset.id) : sel.add(t.dataset.id);
+        refresh();
+      };
+      $('#ppAll', wrap).onclick = () => { if (sel.size === pages.length) sel.clear(); else pages.forEach(p => sel.add(p.id)); refresh(); };
+      $('#ppOk', wrap).onclick = () => { close('ok'); resolve(pages.filter(p => sel.has(p.id))); };
+    }).then(v => { if (v !== 'ok') resolve(null); });
+  });
 }
 
 async function deliver(files, title) {

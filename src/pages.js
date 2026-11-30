@@ -203,11 +203,12 @@ export async function exportPdf(doc, pages, { paper = 'carta', light = false, ma
   return new File([out], `${safeName(doc.name)}.pdf`, { type: 'application/pdf' });
 }
 
-export async function exportJpgs(doc, pages, { light = false } = {}) {
+export async function exportJpgs(doc, pages, { light = false, nums } = {}) {
   const files = [];
   for (let i = 0; i < pages.length; i++) {
     const { blob } = await pageJpeg(pages[i], light);
-    const suffix = pages.length > 1 ? `-${String(i + 1).padStart(2, '0')}` : '';
+    const n = nums?.[i] ?? i + 1;
+    const suffix = pages.length > 1 || nums ? `-${String(n).padStart(2, '0')}` : '';
     files.push(new File([blob], `${safeName(doc.name)}${suffix}.jpg`, { type: 'image/jpeg' }));
   }
   return files;

@@ -6,7 +6,7 @@ import * as P from './pages.js';
 import * as ocr from './ocr.js';
 
 const app = document.getElementById('app');
-const VERSION = '1.0.0';
+const VERSION = '1.1.0';
 
 // ---------- utilidades ----------
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -318,8 +318,11 @@ async function Camera(state) {
       <div class="cam-msg hidden"></div>
       <header class="cam-top">
         <button class="icon-btn" id="cclose" aria-label="Cerrar">${icon.close}</button>
-        <span class="cam-hint">Coloca la hoja sobre un fondo oscuro</span>
-        <button class="icon-btn hidden" id="torch" aria-label="Linterna">${icon.flash}</button>
+        <span class="cam-hint">Encuadra la hoja completa</span>
+        <span class="cam-tools">
+          <button class="icon-btn hidden" id="torch" aria-label="Linterna">${icon.flash}</button>
+          <button class="hd-btn" id="hd" aria-label="Foto en máxima calidad con la cámara del teléfono">HD</button>
+        </span>
       </header>
       <footer class="cam-bottom">
         <button class="cam-side" id="gallery" aria-label="Fotos de la galería">${icon.image}</button>
@@ -428,7 +431,22 @@ async function Camera(state) {
     c.getContext('2d').drawImage(video, 0, 0);
     document.querySelector('.camera').classList.add('flash');
     setTimeout(() => document.querySelector('.camera')?.classList.remove('flash'), 180);
-    await handleCanvas(scaleCanvas(c, 2600));
+    // En Android se toma la foto con toda la resolución del sensor; si no, se usa el cuadro del video.
+    if (track && 'ImageCapture' in window) {
+      try {
+        const blob = await new window.ImageCapture(track).takePhoto();
+        await handleCanvas(await blobToCanvas(blob, 3600));
+        return;
+      } catch { /* se usa el cuadro del video */ }
+    }
+    await handleCanvas(scaleCanvas(c, 3600));
+  };
+  $('#hd').onclick = async () => {
+    // Abre la cámara normal del teléfono: foto con toda la resolución, enfoque y HDR del sistema.
+    paused = true;
+    const files = await pickFiles('image/*', false, 'environment');
+    if (files[0]) await withBusy('Cargando foto…', async () => { const c = await blobToCanvas(files[0], 3600); busy(false); await handleCanvas(c); });
+    paused = false;
   };
   $('#torch').onclick = async () => {
     torchOn = !torchOn;
@@ -443,7 +461,7 @@ async function Camera(state) {
   try {
     stream = await navigator.mediaDevices.getUserMedia({
       audio: false,
-      video: { facingMode: { ideal: 'environment' }, width: { ideal: 3264 }, height: { ideal: 2448 } },
+      video: { facingMode: { ideal: 'environment' }, width: { ideal: 4032 }, height: { ideal: 3024 } },
     });
     if (current !== state) { stop(); return; }
     video.srcObject = stream;

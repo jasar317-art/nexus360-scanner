@@ -11,7 +11,7 @@ export function makeCanvas(w, h) {
 const ctx2d = c => c.getContext('2d', { willReadFrequently: true });
 
 // Carga un Blob/File de imagen en un canvas, respetando la orientación de la foto.
-export function blobToCanvas(blob, maxDim = 2600) {
+export function blobToCanvas(blob, maxDim = 3600) {
   return new Promise((resolve, reject) => {
     const url = URL.createObjectURL(blob);
     const img = new Image();
@@ -137,12 +137,19 @@ export function orderQuad(q) {
   return [0, 1, 2, 3].map(i => sorted[(start + i) % 4]);
 }
 
+const detectCanvas = makeCanvas(1, 1);
+
 // Detecta la hoja en la imagen (canvas o video). Devuelve 4 esquinas en coordenadas
 // de la imagen original, o null si no encuentra una hoja clara.
-const detectCanvas = makeCanvas(1, 1);
+// 1) Busca las orillas rectas de la hoja (funciona en fondos claros y con cuadernos).
+// 2) Si no encuentra orillas claras, usa el método por brillo (hoja clara sobre fondo oscuro).
 export function detectQuad(source, srcW, srcH) {
   const W = srcW || source.width, H = srcH || source.height;
-  const s = 280 / Math.max(W, H);
+  return detectByLines(source, W, H) || detectByBrightness(source, W, H);
+}
+
+function grayOf(source, W, H, maxSide) {
+  const s = maxSide / Math.max(W, H);
   const w = Math.max(8, Math.round(W * s)), h = Math.max(8, Math.round(H * s));
   detectCanvas.width = w; detectCanvas.height = h;
   const g = ctx2d(detectCanvas);
@@ -150,6 +157,199 @@ export function detectQuad(source, srcW, srcH) {
   const d = g.getImageData(0, 0, w, h).data;
   const gray = new Uint8ClampedArray(w * h);
   for (let i = 0, j = 0; i < gray.length; i++, j += 4) gray[i] = (d[j] * 0.3 + d[j + 1] * 0.59 + d[j + 2] * 0.11);
+  return { gray, w, h, s };
+}
+
+// Orillas (tipo Canny): gradiente, adelgazado y umbral con histéresis.
+function edgeMap(gray, w, h) {
+  const b = boxBlur(boxBlur(gray, w, h, 1), w, h, 1);
+  const n = w * h;
+  const mag = new Float32Array(n), ang = new Uint8Array(n);
+  for (let y = 1; y < h - 1; y++) for (let x = 1; x < w - 1; x++) {
+    const i = y * w + x;
+    const gx = -b[i - w - 1] - 2 * b[i - 1] - b[i + w - 1] + b[i - w + 1] + 2 * b[i + 1] + b[i + w + 1];
+    const gy = -b[i - w - 1] - 2 * b[i - w] - b[i - w + 1] + b[i + w - 1] + 2 * b[i + w] + b[i + w + 1];
+    mag[i] = Math.hypot(gx, gy);
+    let a = Math.atan2(gy, gx) * 180 / Math.PI; // dirección normal a la orilla
+    if (a < 0) a += 180;
+    ang[i] = Math.round(a) % 180;
+  }
+  // Adelgazar: solo máximos locales en la dirección del gradiente.
+  const thin = new Float32Array(n);
+  for (let y = 1; y < h - 1; y++) for (let x = 1; x < w - 1; x++) {
+    const i = y * w + x, m = mag[i];
+    if (m < 4) continue;
+    const a = ang[i];
+    let o;
+    if (a < 22.5 || a >= 157.5) o = 1; else if (a < 67.5) o = w + 1; else if (a < 112.5) o = w; else o = w - 1;
+    if (m >= mag[i + o] && m >= mag[i - o]) thin[i] = m;
+  }
+  // Umbral adaptativo según la imagen.
+  const vals = [];
+  for (let i = 0; i < n; i += 3) if (thin[i] > 0) vals.push(thin[i]);
+  vals.sort((a, c) => a - c);
+  // Las letras dan orillas muy fuertes; el borde de una hoja sobre fondo claro es suave,
+  // así que el umbral no debe subir demasiado.
+  const hi = Math.max(18, Math.min(60, vals.length ? vals[Math.floor(vals.length * 0.8)] : 40));
+  const lo = hi * 0.5;
+  const edge = new Uint8Array(n);
+  const stack = [];
+  const offs = [-1, 1, -w, w, -w - 1, -w + 1, w - 1, w + 1];
+  for (let i = 0; i < n; i++) if (thin[i] >= hi && !edge[i]) {
+    edge[i] = 1; stack.push(i);
+    while (stack.length) {
+      const p = stack.pop();
+      for (const o of offs) {
+        const q = p + o;
+        if (q > 0 && q < n && !edge[q] && thin[q] >= lo) { edge[q] = 1; stack.push(q); }
+      }
+    }
+  }
+  return { edge, ang, b };
+}
+
+function detectByLines(source, W, H) {
+  const { gray, w, h, s } = grayOf(source, W, H, 360);
+  const { edge, ang, b: blur } = edgeMap(gray, w, h);
+  const diag = Math.ceil(Math.hypot(w, h));
+  const R = diag * 2 + 1, T = 180;
+  const acc = new Int32Array(T * R);
+  const cos = new Float32Array(T), sin = new Float32Array(T);
+  for (let t = 0; t < T; t++) { cos[t] = Math.cos(t * Math.PI / 180); sin[t] = Math.sin(t * Math.PI / 180); }
+  // Transformada de Hough: cada orilla vota solo en ángulos cercanos a su orientación.
+  for (let y = 2; y < h - 2; y++) for (let x = 2; x < w - 2; x++) {
+    const i = y * w + x;
+    if (!edge[i]) continue;
+    const a = ang[i];
+    for (let k = -8; k <= 8; k++) {
+      const t = (a + k + 180) % 180;
+      acc[t * R + Math.round(x * cos[t] + y * sin[t]) + diag]++;
+    }
+  }
+  const minVotes = Math.max(14, Math.round(0.1 * Math.min(w, h)));
+  const peaks = [];
+  for (let t = 0; t < T; t++) for (let r = 0; r < R; r++) {
+    const v = acc[t * R + r];
+    if (v < minVotes) continue;
+    let isMax = true;
+    for (let dt = -3; dt <= 3 && isMax; dt++) {
+      const tt = t + dt; if (tt < 0 || tt >= T) continue;
+      for (let dr = -5; dr <= 5; dr++) {
+        const rr = r + dr; if (rr < 0 || rr >= R || (!dt && !dr)) continue;
+        const u = acc[tt * R + rr];
+        if (u > v || (u === v && (dt < 0 || (dt === 0 && dr < 0)))) { isMax = false; break; }
+      }
+    }
+    if (isMax) peaks.push({ t, r: r - diag, v });
+  }
+  peaks.sort((a, b) => b.v - a.v);
+  // Se eligen por separado las mejores líneas horizontales y verticales
+  // (los renglones de texto no deben acaparar todas las candidatas).
+  // Una orilla de hoja separa dos tonos distintos (papel / mesa, o hoja / lomo del cuaderno).
+  // Un renglón de texto o una raya del cuaderno tiene papel de los dos lados: se descarta.
+  const stepLen = l => {
+    const ct = cos[l.t], st = sin[l.t];
+    let cnt = 0;
+    for (let u = -diag; u <= diag; u += 2) {
+      const x = l.r * ct - u * st, y = l.r * st + u * ct;
+      const x1 = Math.round(x + 4 * ct), y1 = Math.round(y + 4 * st), x2 = Math.round(x - 4 * ct), y2 = Math.round(y - 4 * st);
+      if (x1 < 0 || x2 < 0 || y1 < 0 || y2 < 0 || x1 >= w || x2 >= w || y1 >= h || y2 >= h) continue;
+      if (Math.abs(blur[y1 * w + x1] - blur[y2 * w + x2]) >= 8) cnt += 2;
+    }
+    return cnt;
+  };
+  const minStep = Math.max(10, 0.08 * Math.min(w, h));
+  const pick = (test, max) => {
+    const cand = [];
+    for (const p of peaks) {
+      if (cand.length >= 60) break;
+      if (!test(p.t)) continue;
+      if (cand.some(l => Math.abs(l.t - p.t) < 6 && Math.abs(l.r - p.r) < 8)) continue;
+      cand.push(p);
+    }
+    for (const l of cand) l.step = stepLen(l);
+    return cand.filter(l => l.step >= minStep).sort((a, c) => c.step - a.step).slice(0, max);
+  };
+  const hz = pick(t => t >= 50 && t <= 130, 16);
+  const vt = pick(t => t <= 40 || t >= 140, 16);
+  // Orillas del cuadro de la foto, por si la hoja se sale de la imagen (se penalizan).
+  hz.push({ t: 90, r: 0, border: true }, { t: 90, r: h - 1, border: true });
+  vt.push({ t: 0, r: 0, border: true }, { t: 0, r: w - 1, border: true });
+
+  const yAt = (l, x) => (l.r - x * cos[l.t]) / sin[l.t];
+  const xAt = (l, y) => (l.r - y * sin[l.t]) / cos[l.t];
+  const meet = (a, b) => {
+    const det = cos[a.t] * sin[b.t] - sin[a.t] * cos[b.t];
+    if (Math.abs(det) < 1e-6) return null;
+    return [(a.r * sin[b.t] - b.r * sin[a.t]) / det, (cos[a.t] * b.r - cos[b.t] * a.r) / det];
+  };
+  // Para cada línea: qué tramos están respaldados por orillas reales con la misma
+  // orientación (suma acumulada a lo largo de la línea, para medir cualquier tramo rápido).
+  for (const l of [...hz, ...vt]) {
+    if (l.border) continue;
+    const ct = cos[l.t], st = sin[l.t];
+    const cum = new Int32Array(2 * diag + 2);
+    for (let u = -diag; u <= diag; u++) {
+      const x = Math.round(l.r * ct - u * st), y = Math.round(l.r * st + u * ct);
+      let ok = 0;
+      for (let dy = -1; dy <= 1 && !ok; dy++) for (let dx = -1; dx <= 1 && !ok; dx++) {
+        const xx = x + dx, yy = y + dy;
+        if (xx < 0 || yy < 0 || xx >= w || yy >= h) continue;
+        const i = yy * w + xx;
+        if (edge[i]) { const d = Math.abs(ang[i] - l.t); if (Math.min(d, 180 - d) < 16) ok = 1; }
+      }
+      cum[u + diag + 1] = cum[u + diag] + ok;
+    }
+    l.cum = cum;
+  }
+  const support = (A, B, l) => {
+    const st = sin[l.t], ct = cos[l.t];
+    let ua = Math.round(-A[0] * st + A[1] * ct), ub = Math.round(-B[0] * st + B[1] * ct);
+    if (ua > ub) [ua, ub] = [ub, ua];
+    ua = Math.max(-diag, ua); ub = Math.min(diag, ub);
+    const len = Math.max(1, ub - ua);
+    return { len, hit: l.cum[ub + diag + 1] - l.cum[ua + diag] };
+  };
+  const cmx = w / 2, cmy = h / 2;
+  let best = null, bestScore = 0;
+  for (let i = 0; i < hz.length; i++) for (let j = i + 1; j < hz.length; j++) {
+    let top = hz[i], bot = hz[j];
+    if (yAt(top, cmx) > yAt(bot, cmx)) [top, bot] = [bot, top];
+    if (yAt(bot, cmx) - yAt(top, cmx) < 0.2 * h) continue;
+    for (let a = 0; a < vt.length; a++) for (let b = a + 1; b < vt.length; b++) {
+      let lef = vt[a], rig = vt[b];
+      if (xAt(lef, cmy) > xAt(rig, cmy)) [lef, rig] = [rig, lef];
+      if (xAt(rig, cmy) - xAt(lef, cmy) < 0.2 * w) continue;
+      const borders = !!top.border + !!bot.border + !!lef.border + !!rig.border;
+      if (borders > 2) continue;
+      const q = [meet(top, lef), meet(top, rig), meet(bot, rig), meet(bot, lef)];
+      if (q.some(p => !p || p[0] < -0.04 * w || p[0] > 1.04 * w || p[1] < -0.04 * h || p[1] > 1.04 * h)) continue;
+      // Convexo y de buen tamaño.
+      let sign = 0, convex = true;
+      for (let k = 0; k < 4; k++) {
+        const p0 = q[k], p1 = q[(k + 1) % 4], p2 = q[(k + 2) % 4];
+        const c = (p1[0] - p0[0]) * (p2[1] - p1[1]) - (p1[1] - p0[1]) * (p2[0] - p1[0]);
+        if (!sign) sign = Math.sign(c); else if (Math.sign(c) !== sign) { convex = false; break; }
+      }
+      if (!convex || polyArea(q) < 0.15 * w * h) continue;
+      let score = 0, okSides = true;
+      const sides = [[q[0], q[1], top], [q[1], q[2], rig], [q[2], q[3], bot], [q[3], q[0], lef]];
+      for (const [A, B, l] of sides) {
+        if (l.border) { score -= 0.4 * Math.hypot(B[0] - A[0], B[1] - A[1]); continue; }
+        const sp = support(A, B, l);
+        if (sp.hit / sp.len < 0.4) { okSides = false; break; }
+        score += sp.hit;
+      }
+      if (okSides && score > bestScore) { bestScore = score; best = q; }
+    }
+  }
+  if (!best) return null;
+  return orderQuad(best.map(p => [Math.min(W, Math.max(0, p[0] / s)), Math.min(H, Math.max(0, p[1] / s))]));
+}
+
+function detectByBrightness(source, W, H) {
+
+  const { gray, w, h, s } = grayOf(source, W, H, 280);
   const blur = boxBlur(gray, w, h, 2);
   const t = otsu(blur);
 
@@ -233,7 +433,7 @@ function homography(from, to) {
 
 const dist = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
 
-export function warp(src, quad, maxOut = 2400) {
+export function warp(src, quad, maxOut = 3300) {
   const [tl, tr, br, bl] = quad;
   let ow = Math.max(dist(tl, tr), dist(bl, br));
   let oh = Math.max(dist(tl, bl), dist(tr, br));
@@ -340,6 +540,31 @@ function backgroundGrid(d, W, H) {
   return { grid, gw, gh, b };
 }
 
+// Enfoque (máscara de enfoque sobre la luminosidad): letras más definidas.
+function sharpen(d, W, H, amount) {
+  const n = W * H;
+  const L = new Float32Array(n);
+  for (let i = 0, j = 0; i < n; i++, j += 4) L[i] = d[j] * 0.3 + d[j + 1] * 0.59 + d[j + 2] * 0.11;
+  const t = new Float32Array(n), B = new Float32Array(n);
+  for (let y = 0; y < H; y++) {
+    const o = y * W;
+    for (let x = 0; x < W; x++) {
+      const a = L[o + (x > 0 ? x - 1 : x)], c = L[o + (x < W - 1 ? x + 1 : x)];
+      t[o + x] = (a + L[o + x] + c) / 3;
+    }
+  }
+  for (let y = 0; y < H; y++) {
+    const up = (y > 0 ? y - 1 : y) * W, dn = (y < H - 1 ? y + 1 : y) * W, o = y * W;
+    for (let x = 0; x < W; x++) B[o + x] = (t[up + x] + t[o + x] + t[dn + x]) / 3;
+  }
+  for (let i = 0, j = 0; i < n; i++, j += 4) {
+    const delta = amount * (L[i] - B[i]);
+    d[j] += delta; d[j + 1] += delta; d[j + 2] += delta; // Uint8ClampedArray recorta solo
+  }
+}
+
+const clamp01 = v => (v < 0 ? 0 : v > 1 ? 1 : v);
+
 export function applyFilter(src, filter) {
   if (!filter || filter === 'original') return src;
   const W = src.width, H = src.height;
@@ -349,29 +574,9 @@ export function applyFilter(src, filter) {
   const img = og.getImageData(0, 0, W, H);
   const d = img.data;
 
-  if (filter === 'gray') {
-    // Escala de grises con niveles automáticos.
-    const hist = new Uint32Array(256);
-    for (let i = 0; i < d.length; i += 4) {
-      const l = (d[i] * 0.3 + d[i + 1] * 0.59 + d[i + 2] * 0.11) | 0;
-      d[i] = l; hist[l]++;
-    }
-    const total = W * H;
-    let lo = 0, hi = 255, acc = 0;
-    for (let i = 0; i < 256; i++) { acc += hist[i]; if (acc > total * 0.01) { lo = i; break; } }
-    acc = 0;
-    for (let i = 255; i >= 0; i--) { acc += hist[i]; if (acc > total * 0.01) { hi = i; break; } }
-    const k = 255 / Math.max(1, hi - lo);
-    for (let i = 0; i < d.length; i += 4) {
-      const v = (d[i] - lo) * k;
-      d[i] = d[i + 1] = d[i + 2] = v;
-    }
-    og.putImageData(img, 0, 0);
-    return out;
-  }
-
+  // 1) Quitar sombras e iluminación dispareja: cada pixel se divide entre el color del papel en esa zona.
   const { grid, gw, gh, b } = backgroundGrid(d, W, H);
-  const bw = filter === 'bw';
+  const n = [0, 0, 0];
   for (let y = 0; y < H; y++) {
     let gyf = (y + 0.5) / b - 0.5; if (gyf < 0) gyf = 0; if (gyf > gh - 1) gyf = gh - 1;
     const gy0 = gyf | 0, gy1 = Math.min(gy0 + 1, gh - 1), fy = gyf - gy0;
@@ -380,27 +585,33 @@ export function applyFilter(src, filter) {
       const gx0 = gxf | 0, gx1 = Math.min(gx0 + 1, gw - 1), fx = gxf - gx0;
       const i = (y * W + x) * 4;
       const a = gy0 * gw + gx0, bb = gy0 * gw + gx1, c = gy1 * gw + gx0, e = gy1 * gw + gx1;
-      const n = [0, 0, 0];
       for (let ch = 0; ch < 3; ch++) {
         const G = grid[ch];
         const bg = (G[a] * (1 - fx) + G[bb] * fx) * (1 - fy) + (G[c] * (1 - fx) + G[e] * fx) * fy;
-        let v = d[i + ch] / Math.max(bg, 20);
-        if (v > 1) v = 1;
-        n[ch] = v;
+        n[ch] = Math.min(1, d[i + ch] / Math.max(bg, 20));
       }
-      if (bw) {
-        const l = n[0] * 0.3 + n[1] * 0.59 + n[2] * 0.11;
-        const v = l < 0.74 ? 0 : 255;
+      const l = n[0] * 0.3 + n[1] * 0.59 + n[2] * 0.11;
+      if (filter === 'bw') {
+        const v = Math.pow(clamp01((l - 0.3) / 0.6), 1.2) * 255;
+        d[i] = d[i + 1] = d[i + 2] = v;
+      } else if (filter === 'gray') {
+        const v = Math.pow(clamp01((l - 0.25) / 0.65), 1.3) * 255;
         d[i] = d[i + 1] = d[i + 2] = v;
       } else {
+        // Mejorado: papel blanco parejo, tinta más oscura y colores más vivos.
+        const lv = Math.pow(clamp01((l - 0.3) / 0.58), 1.4);
         for (let ch = 0; ch < 3; ch++) {
-          let v = (n[ch] - 0.12) / 0.8;
-          if (v < 0) v = 0; else if (v > 1) v = 1;
-          d[i + ch] = Math.pow(v, 1.7) * 255;
+          let v = Math.pow(clamp01((n[ch] - 0.3) / 0.58), 1.4);
+          v = lv + (v - lv) * 1.5; // saturación
+          d[i + ch] = clamp01(v) * 255;
         }
       }
     }
   }
+  // 2) Enfoque.
+  sharpen(d, W, H, filter === 'bw' ? 1.2 : 0.9);
+  // 3) Blanco y negro: umbral después de enfocar.
+  if (filter === 'bw') for (let i = 0; i < d.length; i += 4) { const v = d[i] < 150 ? 0 : 255; d[i] = d[i + 1] = d[i + 2] = v; }
   og.putImageData(img, 0, 0);
   return out;
 }

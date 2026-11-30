@@ -16,7 +16,7 @@ export async function renderPage(page, srcCanvas) {
   let c = warp(src, page.quad);
   c = rotateCanvas(c, page.rot || 0);
   c = applyFilter(c, page.filter);
-  const out = await canvasToBlob(c, page.filter === 'bw' ? 0.82 : 0.88);
+  const out = await canvasToBlob(c, page.filter === 'bw' ? 0.85 : 0.92);
   const thumb = await canvasToBlob(scaleCanvas(c, 360), 0.8);
   await db.deleteBlobs([page.outId, page.thumbId]);
   page.outId = await db.putBlob(out);
@@ -35,7 +35,7 @@ export async function createPage(docId, canvas, { quad, detect = true, filter } 
   const page = {
     id: db.uid(), docId, quad: q, rot: 0,
     filter: filter || prefs.filter,
-    srcId: await db.putBlob(await canvasToBlob(canvas, 0.92)),
+    srcId: await db.putBlob(await canvasToBlob(canvas, 0.93)),
     srcW: canvas.width, srcH: canvas.height,
     created: Date.now(),
   };

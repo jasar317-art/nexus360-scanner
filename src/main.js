@@ -6,7 +6,7 @@ import * as P from './pages.js';
 import * as ocr from './ocr.js';
 
 const app = document.getElementById('app');
-const VERSION = '1.1.0';
+const VERSION = '1.2.0';
 
 // ---------- utilidades ----------
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -318,7 +318,7 @@ async function Camera(state) {
       <div class="cam-msg hidden"></div>
       <header class="cam-top">
         <button class="icon-btn" id="cclose" aria-label="Cerrar">${icon.close}</button>
-        <span class="cam-hint">Encuadra la hoja completa</span>
+        <button class="mode-btn" id="mode" aria-label="Cambiar modo de escaneo"></button>
         <span class="cam-tools">
           <button class="icon-btn hidden" id="torch" aria-label="Linterna">${icon.flash}</button>
           <button class="hd-btn" id="hd" aria-label="Foto en máxima calidad con la cámara del teléfono">HD</button>
@@ -390,7 +390,8 @@ async function Camera(state) {
   async function handleCanvas(canvas) {
     paused = true; drawQuad(null);
     const auto = detectQuad(canvas);
-    const q = await cropEditor(canvas, auto || defaultQuad(canvas.width, canvas.height));
+    // Modo rápido: si se encontró la hoja, se agrega directo (se puede corregir después en el documento).
+    const q = auto && P.prefs.fast ? auto : await cropEditor(canvas, auto || defaultQuad(canvas.width, canvas.height));
     if (q) {
       await withBusy('Enderezando y limpiando…', async () => {
         if (!doc) doc = await P.newDoc();
@@ -440,6 +441,16 @@ async function Camera(state) {
       } catch { /* se usa el cuadro del video */ }
     }
     await handleCanvas(scaleCanvas(c, 3600));
+  };
+  const showMode = () => {
+    $('#mode').innerHTML = P.prefs.fast ? '<b>Rápido</b><small>sin revisar esquinas</small>' : '<b>Revisar</b><small>ajustas cada foto</small>';
+    $('#mode').classList.toggle('fast', P.prefs.fast);
+  };
+  showMode();
+  $('#mode').onclick = () => {
+    P.prefs.fast = !P.prefs.fast;
+    showMode();
+    toast(P.prefs.fast ? 'Modo rápido: cada foto se agrega sola si se encuentra la hoja' : 'Modo revisar: ajustas las esquinas de cada foto', 2400);
   };
   $('#hd').onclick = async () => {
     // Abre la cámara normal del teléfono: foto con toda la resolución, enfoque y HDR del sistema.

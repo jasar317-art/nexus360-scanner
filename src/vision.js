@@ -209,7 +209,7 @@ function edgeMap(gray, w, h) {
 }
 
 function detectByLines(source, W, H) {
-  const { gray, w, h, s } = grayOf(source, W, H, 360);
+  const { gray, w, h, s } = grayOf(source, W, H, 480);
   const { edge, ang, b: blur } = edgeMap(gray, w, h);
   const diag = Math.ceil(Math.hypot(w, h));
   const R = diag * 2 + 1, T = 180;
@@ -252,26 +252,80 @@ function detectByLines(source, W, H) {
     let cnt = 0;
     for (let u = -diag; u <= diag; u += 2) {
       const x = l.r * ct - u * st, y = l.r * st + u * ct;
-      const x1 = Math.round(x + 4 * ct), y1 = Math.round(y + 4 * st), x2 = Math.round(x - 4 * ct), y2 = Math.round(y - 4 * st);
+      const x1 = Math.round(x + 5 * ct), y1 = Math.round(y + 5 * st), x2 = Math.round(x - 5 * ct), y2 = Math.round(y - 5 * st);
       if (x1 < 0 || x2 < 0 || y1 < 0 || y2 < 0 || x1 >= w || x2 >= w || y1 >= h || y2 >= h) continue;
-      if (Math.abs(blur[y1 * w + x1] - blur[y2 * w + x2]) >= 8) cnt += 2;
+      if (Math.abs(blur[y1 * w + x1] - blur[y2 * w + x2]) >= 5) cnt += 2;
     }
     return cnt;
   };
   const minStep = Math.max(10, 0.08 * Math.min(w, h));
+  // Dos líneas casi iguales (incluye las verticales que dan la vuelta entre 179° y 0°).
+  const norm = l => (l.t >= 140 ? [l.t - 180, -l.r] : [l.t, l.r]);
+  const same = (a, b, dt, dr) => { const [ta, ra] = norm(a), [tb, rb] = norm(b); return Math.abs(ta - tb) < dt && Math.abs(ra - rb) < dr; };
   const pick = (test, max) => {
     const cand = [];
     for (const p of peaks) {
-      if (cand.length >= 60) break;
+      if (cand.length >= 80) break;
       if (!test(p.t)) continue;
-      if (cand.some(l => Math.abs(l.t - p.t) < 6 && Math.abs(l.r - p.r) < 8)) continue;
+      if (cand.some(l => same(l, p, 5, 8))) continue;
       cand.push(p);
     }
     for (const l of cand) l.step = stepLen(l);
-    return cand.filter(l => l.step >= minStep).sort((a, c) => c.step - a.step).slice(0, max);
+    const out = [];
+    for (const l of cand.filter(c => c.step >= minStep).sort((a, c) => c.step - a.step)) {
+      if (out.length >= max) break;
+      if (out.some(o => same(o, l, 6, 12))) continue; // sombras dobles de una misma orilla
+      out.push(l);
+    }
+    return out;
   };
-  const hz = pick(t => t >= 50 && t <= 130, 16);
-  const vt = pick(t => t <= 40 || t >= 140, 16);
+  const hz = pick(t => t >= 50 && t <= 130, 20);
+  const vt = pick(t => t <= 40 || t >= 140, 20);
+
+  // Orillas tenues (hoja blanca sobre tela o mesa blanca): búsqueda fina por un cambio de
+  // tono pequeño pero constante a lo largo de la línea, siempre en el mismo sentido.
+  const weakScan = (angles, out) => {
+    const found = [];
+    for (const t of angles) {
+      const ct = cos[t], st = sin[t];
+      const prof = new Float32Array(R), sgn = new Int8Array(R);
+      // Solo las posiciones y tramos de línea que caen dentro de la foto.
+      const rs = [0, w * ct, h * st, w * ct + h * st];
+      const r0 = Math.max(-diag, Math.floor(Math.min(...rs))), r1 = Math.min(diag, Math.ceil(Math.max(...rs)));
+      const us = [0, -w * st, h * ct, -w * st + h * ct];
+      const u0 = Math.max(-diag, Math.floor(Math.min(...us))), u1 = Math.min(diag, Math.ceil(Math.max(...us)));
+      for (let r = r0; r <= r1; r++) {
+        let pos = 0, neg = 0;
+        for (let u = u0; u <= u1; u += 4) {
+          const x = r * ct - u * st, y = r * st + u * ct;
+          const x1 = Math.round(x + 4 * ct), y1 = Math.round(y + 4 * st), x2 = Math.round(x - 4 * ct), y2 = Math.round(y - 4 * st);
+          if (x1 < 0 || x2 < 0 || y1 < 0 || y2 < 0 || x1 >= w || x2 >= w || y1 >= h || y2 >= h) continue;
+          const dv = blur[y1 * w + x1] - blur[y2 * w + x2];
+          if (dv >= 3) pos++; else if (dv <= -3) neg++;
+        }
+        prof[r + diag] = Math.max(pos, neg) * 4;
+        sgn[r + diag] = pos >= neg ? 1 : -1;
+      }
+      for (let i = 6; i < R - 6; i++) {
+        const v = prof[i];
+        if (v < minStep) continue;
+        let isMax = true;
+        for (let k = -6; k <= 6; k++) if (k && prof[i + k] > v) { isMax = false; break; }
+        if (isMax) found.push({ t, r: i - diag, step: v, sign: sgn[i], weak: true });
+      }
+    }
+    found.sort((a, c) => c.step - a.step);
+    let added = 0;
+    for (const l of found) {
+      if (added >= 8) break;
+      if (out.some(o => same(o, l, 4, 6))) continue;
+      out.push(l); added++;
+    }
+  };
+  const fam = (from, to) => { const a = []; for (let t = from; t <= to; t++) a.push((t + 180) % 180); return a; };
+  weakScan(fam(74, 106), hz);
+  weakScan(fam(-16, 16), vt);
+
   // Orillas del cuadro de la foto, por si la hoja se sale de la imagen (se penalizan).
   hz.push({ t: 90, r: 0, border: true }, { t: 90, r: h - 1, border: true });
   vt.push({ t: 0, r: 0, border: true }, { t: 0, r: w - 1, border: true });
@@ -292,6 +346,16 @@ function detectByLines(source, W, H) {
     for (let u = -diag; u <= diag; u++) {
       const x = Math.round(l.r * ct - u * st), y = Math.round(l.r * st + u * ct);
       let ok = 0;
+      if (l.weak) {
+        // Orilla tenue: cuenta donde el tono cambia en el mismo sentido.
+        const x1 = Math.round(x + 4 * ct), y1 = Math.round(y + 4 * st), x2 = Math.round(x - 4 * ct), y2 = Math.round(y - 4 * st);
+        if (x1 >= 0 && x2 >= 0 && y1 >= 0 && y2 >= 0 && x1 < w && x2 < w && y1 < h && y2 < h) {
+          const dv = (blur[y1 * w + x1] - blur[y2 * w + x2]) * l.sign;
+          if (dv >= 3) ok = 1;
+        }
+        cum[u + diag + 1] = cum[u + diag] + ok;
+        continue;
+      }
       for (let dy = -1; dy <= 1 && !ok; dy++) for (let dx = -1; dx <= 1 && !ok; dx++) {
         const xx = x + dx, yy = y + dy;
         if (xx < 0 || yy < 0 || xx >= w || yy >= h) continue;
@@ -338,7 +402,7 @@ function detectByLines(source, W, H) {
         if (l.border) { score -= 0.4 * Math.hypot(B[0] - A[0], B[1] - A[1]); continue; }
         const sp = support(A, B, l);
         if (sp.hit / sp.len < 0.4) { okSides = false; break; }
-        score += sp.hit;
+        score += l.weak ? 0.75 * sp.hit : sp.hit;
       }
       if (okSides && score > bestScore) { bestScore = score; best = q; }
     }

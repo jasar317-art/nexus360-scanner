@@ -8,6 +8,8 @@ export const prefs = {
   set filter(v) { localStorage.setItem('n360.filter', v); },
   get paper() { return localStorage.getItem('n360.paper') || 'carta'; },
   set paper(v) { localStorage.setItem('n360.paper', v); },
+  get fast() { return localStorage.getItem('n360.fast') === '1'; },
+  set fast(v) { localStorage.setItem('n360.fast', v ? '1' : '0'); },
 };
 
 // Renderiza la página con su recorte, giro y filtro y guarda el resultado.

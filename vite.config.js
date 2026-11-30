@@ -6,7 +6,7 @@ export default defineConfig({
   build: { target: 'es2020', chunkSizeWarningLimit: 2500 },
   plugins: [
     VitePWA({
-      registerType: 'prompt',
+      registerType: 'autoUpdate',
       injectRegister: false,
       includeAssets: ['icon.svg', 'apple-touch-icon.png'],
       manifest: {
@@ -31,6 +31,9 @@ export default defineConfig({
         globIgnores: ['ocr/**'],
         maximumFileSizeToCacheInBytes: 6 * 1024 * 1024,
         navigateFallback: 'index.html',
+        // Cada versión nueva se activa de inmediato (sin esperar a cerrar la app).
+        skipWaiting: true,
+        clientsClaim: true,
         runtimeCaching: [{
           // Archivos del OCR: se guardan la primera vez que se usan.
           urlPattern: ({ url }) => url.pathname.includes('/ocr/'),

@@ -7,7 +7,7 @@ import * as ocr from './ocr.js';
 import { registerSW } from 'virtual:pwa-register';
 
 const app = document.getElementById('app');
-const VERSION = '1.4.0';
+const VERSION = '1.4.1';
 
 // ---------- utilidades ----------
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -216,41 +216,59 @@ async function about() {
 }
 
 // ---------- actualizaciones ----------
-// La app se actualiza desde la misma liga. Al abrirla con internet busca una versión nueva y,
-// si la hay, muestra un aviso con el botón Actualizar. Los documentos no se pierden.
-let swReg = null, updateReady = false;
-const updateSW = registerSW({
+// La app se actualiza sola desde la misma liga: al abrirla con internet descarga la versión
+// nueva, la activa y se recarga. Los documentos no se pierden.
+let swReg = null;
+const activateWaiting = r => { if (r?.waiting) r.waiting.postMessage({ type: 'SKIP_WAITING' }); };
+registerSW({
   immediate: true,
-  onNeedRefresh() { updateReady = true; showUpdateBanner(); },
   onRegisteredSW(_url, r) {
     swReg = r || null;
     if (!r) return;
+    activateWaiting(r); // por si quedó una versión descargada esperando
+    r.addEventListener('updatefound', () => {
+      const w = r.installing;
+      w?.addEventListener('statechange', () => { if (w.state === 'installed') activateWaiting(r); });
+    });
+    if (navigator.onLine) r.update().catch(() => {});
     setInterval(() => r.update().catch(() => {}), 30 * 60 * 1000);
     document.addEventListener('visibilitychange', () => {
       if (document.visibilityState === 'visible' && navigator.onLine) r.update().catch(() => {});
     });
   },
 });
-
-function showUpdateBanner() {
-  if ($('.update-banner')) return;
-  const b = document.createElement('div');
-  b.className = 'update-banner';
-  b.innerHTML = `<span><b>Hay una versión nueva de la app</b><small>Tus documentos se conservan</small></span>
-    <button class="btn primary">Actualizar</button>`;
-  $('button', b).onclick = () => { busy('Actualizando…'); updateSW(true); setTimeout(() => location.reload(), 4000); };
-  document.body.appendChild(b);
+// Cuando la versión nueva toma el control, se recarga la app una vez.
+let reloading = false;
+navigator.serviceWorker?.addEventListener('controllerchange', () => {
+  if (reloading) return;
+  reloading = true;
+  location.reload();
+});
+// Aviso después de actualizar.
+{
+  const last = localStorage.getItem('n360.version');
+  if (last && last !== VERSION) setTimeout(() => toast(`App actualizada a la versión ${VERSION}`, 3500), 900);
+  localStorage.setItem('n360.version', VERSION);
 }
 
 async function checkUpdate() {
   if (!navigator.onLine) { toast('Necesitas internet para buscar actualizaciones'); return; }
   if (!swReg) { toast('Abre la app desde el ícono instalado para buscar actualizaciones'); return; }
+  let found = false;
   await withBusy('Buscando actualización…', async () => {
-    await swReg.update();
-    await new Promise(r => setTimeout(r, 2500));
+    // A veces el navegador tarda en responder: no se espera más de 6 s.
+    await Promise.race([swReg.update().catch(() => {}), new Promise(r => setTimeout(r, 6000))]);
+    found = !!(swReg.installing || swReg.waiting);
+    for (let i = 0; i < 12 && !found; i++) {
+      await new Promise(r => setTimeout(r, 500));
+      found = !!(swReg.installing || swReg.waiting);
+    }
   });
-  if (updateReady || swReg.waiting || swReg.installing) showUpdateBanner();
-  else toast(`Ya tienes la versión más reciente (${VERSION})`);
+  if (found) {
+    busy('Instalando versión nueva…');
+    activateWaiting(swReg);
+    setTimeout(() => location.reload(), 10000);
+  } else toast(`Ya tienes la versión más reciente (${VERSION})`);
 }
 
 // ---------- RECORTE (ajuste de esquinas) ----------

@@ -1,0 +1,32 @@
+// Íconos de línea propios (24×24).
+const p = d => `<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${d}</svg>`;
+
+export const icon = {
+  camera: p('<path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="4"/>'),
+  image: p('<rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="2"/><path d="m21 17-5-5-9 8"/>'),
+  file: p('<path d="M6 3h8l5 5v13H6z"/><path d="M14 3v5h5"/>'),
+  pdf: p('<path d="M6 3h8l5 5v13H6z"/><path d="M14 3v5h5"/><path d="M9 13h6M9 17h4"/>'),
+  back: p('<path d="m15 5-7 7 7 7"/>'),
+  close: p('<path d="M6 6l12 12M18 6 6 18"/>'),
+  check: p('<path d="m5 12 5 5 9-10"/>'),
+  more: p('<circle cx="5" cy="12" r="1.3"/><circle cx="12" cy="12" r="1.3"/><circle cx="19" cy="12" r="1.3"/>'),
+  rotL: p('<path d="M4 4v6h6"/><path d="M4.5 10A8 8 0 1 1 6 17"/>'),
+  rotR: p('<path d="M20 4v6h-6"/><path d="M19.5 10A8 8 0 1 0 18 17"/>'),
+  crop: p('<path d="M6 2v16h16"/><path d="M2 6h16v16"/>'),
+  text: p('<path d="M4 6V4h16v2M12 4v16M9 20h6"/>'),
+  trash: p('<path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/>'),
+  share: p('<circle cx="18" cy="5" r="2.5"/><circle cx="6" cy="12" r="2.5"/><circle cx="18" cy="19" r="2.5"/><path d="m8.2 10.8 7.6-4.4M8.2 13.2l7.6 4.4"/>'),
+  download: p('<path d="M12 3v12M7 10l5 5 5-5M4 20h16"/>'),
+  search: p('<circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/>'),
+  plus: p('<path d="M12 5v14M5 12h14"/>'),
+  flash: p('<path d="M13 2 4 14h7l-1 8 9-12h-7z"/>'),
+  left: p('<path d="m14 6-6 6 6 6"/>'),
+  right: p('<path d="m10 6 6 6-6 6"/>'),
+  edit: p('<path d="M4 20h4L19 9l-4-4L4 16z"/>'),
+  info: p('<circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5v.5"/>'),
+  copy: p('<rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V4H4v12h4"/>'),
+  sort: p('<path d="M7 4v16M3 8l4-4 4 4M17 20V4M13 16l4 4 4-4"/>'),
+  scan: p('<path d="M4 8V4h4M16 4h4v4M20 16v4h-4M8 20H4v-4"/><path d="M7 12h10"/>'),
+  full: p('<path d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5"/>'),
+  magic: p('<path d="m4 20 10-10M14 4v3M12.5 5.5h3M19 9v3M17.5 10.5h3M18 3v2M17 4h2"/><path d="m12 8 2 2"/>'),
+};

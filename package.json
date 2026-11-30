@@ -1,0 +1,26 @@
+{
+  "name": "nexus360-scanner",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite --host",
+    "build": "vite build",
+    "preview": "vite preview --host",
+    "icons": "node scripts/icons.mjs",
+    "ocr-assets": "node scripts/ocr-assets.mjs",
+    "prebuild": "node scripts/ocr-assets.mjs",
+    "predev": "node scripts/ocr-assets.mjs"
+  },
+  "dependencies": {
+    "@tesseract.js-data/spa": "^1.0.0",
+    "jspdf": "^4.2.1",
+    "pdfjs-dist": "^6.5.438",
+    "tesseract.js": "^7.0.0"
+  },
+  "devDependencies": {
+    "sharp": "^0.35.6",
+    "vite": "^8.4.0",
+    "vite-plugin-pwa": "^2.0.0"
+  }
+}

@@ -19,7 +19,7 @@ export async function renderPage(page, srcCanvas) {
   c = rotateCanvas(c, page.rot || 0);
   c = applyFilter(c, page.filter);
   const out = await canvasToBlob(c, page.filter === 'bw' ? 0.85 : 0.92);
-  const thumb = await canvasToBlob(scaleCanvas(c, 360), 0.8);
+  const thumb = await canvasToBlob(scaleCanvas(c, 480), 0.82);
   await db.deleteBlobs([page.outId, page.thumbId]);
   page.outId = await db.putBlob(out);
   page.thumbId = await db.putBlob(thumb);

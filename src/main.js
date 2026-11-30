@@ -6,7 +6,7 @@ import * as P from './pages.js';
 import * as ocr from './ocr.js';
 
 const app = document.getElementById('app');
-const VERSION = '1.2.0';
+const VERSION = '1.3.0';
 
 // ---------- utilidades ----------
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -324,6 +324,7 @@ async function Camera(state) {
           <button class="hd-btn" id="hd" aria-label="Foto en máxima calidad con la cámara del teléfono">HD</button>
         </span>
       </header>
+      <div class="cam-res hidden"></div>
       <footer class="cam-bottom">
         <button class="cam-side" id="gallery" aria-label="Fotos de la galería">${icon.image}</button>
         <button class="shutter" id="shot" aria-label="Tomar foto"><span></span></button>
@@ -480,6 +481,18 @@ async function Camera(state) {
     track = stream.getVideoTracks()[0];
     try { if (track.getCapabilities?.().torch) $('#torch').classList.remove('hidden'); } catch { /* sin linterna */ }
     timer = setInterval(loop, 280);
+    // Resolución real que entrega la cámara (en algunos iPhone es menor que la de la app de Cámara).
+    const showRes = () => {
+      const w = video.videoWidth, h = video.videoHeight;
+      if (!w) return;
+      const mp = (w * h / 1e6).toFixed(1);
+      const el = $('.cam-res');
+      if (!el) return;
+      el.textContent = Math.max(w, h) < 2500 ? `Cámara ${w}×${h} (${mp} MP) · para letra chica usa HD` : `Cámara ${w}×${h} (${mp} MP)`;
+      el.classList.remove('hidden');
+    };
+    video.addEventListener('resize', showRes);
+    showRes();
   } catch (e) {
     console.warn(e);
     showFallback(e?.name === 'NotAllowedError' ? 'No se dio permiso para usar la cámara. Puedes activarlo en los ajustes del navegador o usar la cámara del teléfono.' : 'No se pudo abrir la cámara.');

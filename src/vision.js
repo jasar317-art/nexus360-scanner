@@ -407,6 +407,8 @@ function detectByLines(source, W, H) {
       if (okSides && score > bestScore) { bestScore = score; best = q; }
     }
   }
+  // Diagnóstico (solo si se activa desde la consola): líneas candidatas y mejor cuadrilátero.
+  if (globalThis.__n360debug) globalThis.__n360debug = { s, w, h, hz, vt, best, bestScore };
   if (!best) return null;
   return orderQuad(best.map(p => [Math.min(W, Math.max(0, p[0] / s)), Math.min(H, Math.max(0, p[1] / s))]));
 }
@@ -551,6 +553,7 @@ export function rotateCanvas(src, quarterTurns) {
 export const FILTERS = [
   { id: 'original', name: 'Original' },
   { id: 'enhance', name: 'Mejorado' },
+  { id: 'text', name: 'Texto' },
   { id: 'gray', name: 'Grises' },
   { id: 'bw', name: 'Blanco y negro' },
 ];
@@ -640,6 +643,17 @@ export function applyFilter(src, filter) {
 
   // 1) Quitar sombras e iluminación dispareja: cada pixel se divide entre el color del papel en esa zona.
   const { grid, gw, gh, b } = backgroundGrid(d, W, H);
+  // Mejorado y Grises son suaves: quitan sombras ligeras pero conservan los grises impresos
+  // (recuadros, fotos). Texto y Blanco y negro blanquean todo el fondo.
+  const gentle = filter === 'enhance' || filter === 'gray';
+  if (gentle) {
+    for (let ch = 0; ch < 3; ch++) {
+      const G = grid[ch];
+      const sorted = Array.from(G).sort((x, y) => x - y);
+      const floor = sorted[Math.floor(sorted.length * 0.9)] * 0.95;
+      for (let k = 0; k < G.length; k++) if (G[k] < floor) G[k] = floor;
+    }
+  }
   const n = [0, 0, 0];
   for (let y = 0; y < H; y++) {
     let gyf = (y + 0.5) / b - 0.5; if (gyf < 0) gyf = 0; if (gyf > gh - 1) gyf = gh - 1;
@@ -659,10 +673,18 @@ export function applyFilter(src, filter) {
         const v = Math.pow(clamp01((l - 0.3) / 0.6), 1.2) * 255;
         d[i] = d[i + 1] = d[i + 2] = v;
       } else if (filter === 'gray') {
-        const v = Math.pow(clamp01((l - 0.25) / 0.65), 1.3) * 255;
+        const v = Math.pow(clamp01((l - 0.05) / 0.93), 1.1) * 255;
         d[i] = d[i + 1] = d[i + 2] = v;
+      } else if (filter === 'enhance') {
+        // Mejorado: papel blanco, colores y grises conservados, un poco más de contraste.
+        const lv = Math.pow(clamp01((l - 0.05) / 0.93), 1.1);
+        for (let ch = 0; ch < 3; ch++) {
+          let v = Math.pow(clamp01((n[ch] - 0.05) / 0.93), 1.1);
+          v = lv + (v - lv) * 1.25;
+          d[i + ch] = clamp01(v) * 255;
+        }
       } else {
-        // Mejorado: papel blanco parejo, tinta más oscura y colores más vivos.
+        // Texto: fondo totalmente blanco, tinta oscura (ideal para documentos de solo texto).
         const lv = Math.pow(clamp01((l - 0.3) / 0.58), 1.4);
         for (let ch = 0; ch < 3; ch++) {
           let v = Math.pow(clamp01((n[ch] - 0.3) / 0.58), 1.4);
@@ -673,7 +695,7 @@ export function applyFilter(src, filter) {
     }
   }
   // 2) Enfoque.
-  sharpen(d, W, H, filter === 'bw' ? 1.2 : 0.9);
+  sharpen(d, W, H, filter === 'bw' ? 1.2 : filter === 'text' ? 0.9 : 0.7);
   // 3) Blanco y negro: umbral después de enfocar.
   if (filter === 'bw') for (let i = 0; i < d.length; i += 4) { const v = d[i] < 150 ? 0 : 255; d[i] = d[i + 1] = d[i + 2] = v; }
   og.putImageData(img, 0, 0);

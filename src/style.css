@@ -181,3 +181,52 @@ svg { width: 22px; height: 22px; flex: none; }
 @keyframes up { from { transform: translateY(24px); opacity: 0; } }
 @keyframes fade { from { opacity: 0; } }
 .toast { animation-name: fade; }
+
+/* v2: compartir, selección, unir/dividir, firma */
+.row.nowrap { flex-wrap: nowrap; gap: 4px; }
+.doc-row { display: flex; align-items: center; gap: 4px; }
+.doc-row .doc-item { flex: 1; min-width: 0; }
+.row-share { color: var(--teal); flex: none; }
+.doc-item.sel { border-color: var(--teal); box-shadow: 0 0 0 2px var(--teal) inset; background: #effaf8; }
+.doc-thumb { position: relative; }
+.sel-n { position: absolute; inset: 0; display: grid; place-items: center; background: rgba(11,133,119,.72); color: #fff; font-style: normal; font-weight: 800; font-size: 22px; }
+.sel-hint { margin: 10px 2px 0; }
+.act.danger { color: var(--danger); }
+.act.share-act { color: var(--teal); font-weight: 700; }
+.grid.selecting .tile { cursor: pointer; }
+.grid.selecting .tile-img { pointer-events: none; }
+.tile.sel { outline: 3px solid var(--teal); }
+.tile-check { position: absolute; right: 6px; top: 6px; width: 28px; height: 28px; border-radius: 50%; border: 2px solid #fff; background: rgba(19,35,63,.35); display: grid; place-items: center; color: transparent; box-shadow: 0 1px 4px rgba(0,0,0,.3); }
+.tile-check svg { width: 18px; height: 18px; }
+.tile.sel .tile-check { background: var(--teal); color: #fff; }
+.tile-sig { position: absolute; right: 6px; bottom: 6px; width: 26px; height: 26px; border-radius: 50%; background: rgba(19,35,63,.85); color: #fff; display: grid; place-items: center; }
+.tile-sig svg { width: 16px; height: 16px; }
+.check { display: flex; gap: 10px; align-items: flex-start; font-size: 15px; }
+.check input { width: 20px; height: 20px; margin-top: 2px; accent-color: var(--teal); flex: none; }
+.pick-list { display: flex; flex-direction: column; gap: 6px; max-height: 46vh; overflow-y: auto; margin: 8px 0; }
+.pick { display: flex; align-items: center; gap: 12px; text-align: left; padding: 10px; border-radius: 12px; border: 1px solid var(--line); }
+.pick i { width: 28px; height: 28px; border-radius: 50%; border: 2px solid #b9c8d1; display: grid; place-items: center; font-style: normal; font-weight: 800; flex: none; }
+.pick.on { border-color: var(--teal); background: #effaf8; }
+.pick.on i { background: var(--teal); border-color: var(--teal); color: #fff; }
+.pick span { display: flex; flex-direction: column; min-width: 0; }
+.pick b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pick small { color: var(--muted); }
+.sig-list { display: flex; flex-direction: column; gap: 8px; margin-bottom: 6px; }
+.sig-item { display: flex; align-items: center; gap: 6px; }
+.sig-pick { flex: 1; height: 84px; border: 1px solid var(--line); border-radius: 12px; background: #fff; display: grid; place-items: center; padding: 8px; }
+.sig-pick img { max-width: 100%; max-height: 100%; }
+.sigpad { position: fixed; inset: 0; z-index: 45; background: #0d1626; display: flex; flex-direction: column; color: #fff; }
+.sigpad-stage { flex: 0 0 auto; height: min(56vh, 360px); margin: auto 14px; border-radius: 14px; background: #fff; position: relative; overflow: hidden; touch-action: none; }
+.sigpad-stage canvas { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: none; }
+.sig-line { position: absolute; left: 8%; right: 8%; bottom: 28%; border-bottom: 2px dashed #c3ccd4; pointer-events: none; }
+.sig-ph { position: absolute; left: 0; right: 0; bottom: calc(28% + 12px); text-align: center; color: #9aa6b2; pointer-events: none; margin: 0; }
+.sigpad-tools, .place-tools { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 4px 14px calc(14px + var(--safe-b)); }
+.sigpad-tools .btn.primary, .place-tools .btn.primary { background: var(--mint); color: #0d1626; }
+.sigpad-tools .btn.ghost { background: rgba(255,255,255,.14); color: #fff; }
+.ink { width: 40px; height: 40px; border-radius: 50%; border: 2px solid transparent; display: grid; place-items: center; }
+.ink span { width: 24px; height: 24px; border-radius: 50%; border: 2px solid #fff; }
+.ink.on { border-color: var(--mint); }
+.sig-ov { position: absolute; touch-action: none; outline: 2px dashed var(--mint); outline-offset: 3px; background: rgba(61,219,195,.08); cursor: move; }
+.sig-ov.active { outline-style: solid; }
+.size-row { flex: 1; display: flex; align-items: center; gap: 10px; font-size: 14px; }
+.size-row input { flex: 1; accent-color: var(--mint); }

@@ -7,7 +7,7 @@ import * as ocr from './ocr.js';
 import { registerSW } from 'virtual:pwa-register';
 
 const app = document.getElementById('app');
-const VERSION = '1.4.2';
+const VERSION = '2.0.0';
 
 // ---------- utilidades ----------
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -121,66 +121,142 @@ async function render(state) {
 }
 
 // ---------- BIBLIOTECA ----------
-async function Home() {
+async function Home(state = {}) {
   document.title = 'Nexus 360 Scanner';
+  const docs = await db.getAllDocs();
+  const selecting = !!state.selecting && docs.length > 0;
+  const sel = new Set();
   app.innerHTML = `
     <header class="bar home-bar">
-      <div class="brand"><img src="./icon.svg" alt="" width="34" height="34"><div><b>Nexus 360</b><span>Scanner <em class="ver">v${VERSION}</em></span></div></div>
-      <button class="icon-btn" id="about" aria-label="Acerca de">${icon.info}</button>
+      ${selecting ? `<button class="icon-btn" id="selCancel" aria-label="Cancelar selección">${icon.close}</button>
+        <b class="bar-title" id="selTitle">Elige documentos</b><span class="icon-btn"></span>`
+      : `<div class="brand"><img src="./icon.svg" alt="" width="34" height="34"><div><b>Nexus 360</b><span>Scanner <em class="ver">v${VERSION}</em></span></div></div>
+      <div class="row nowrap">${docs.length ? `<button class="icon-btn" id="selStart" aria-label="Seleccionar documentos">${icon.select}</button>` : ''}
+      <button class="icon-btn" id="about" aria-label="Acerca de">${icon.info}</button></div>`}
     </header>
     <main class="content">
       <label class="search">${icon.search}<input id="q" type="search" placeholder="Buscar documentos" autocomplete="off"></label>
-      <div id="list" class="doc-list"></div>
+      ${selecting ? '<p class="muted small sel-hint">Toca los documentos en el orden en que quieres unirlos.</p>' : ''}
+      <div id="list" class="doc-list ${selecting ? 'selecting' : ''}"></div>
     </main>
-    <footer class="dock">
+    ${selecting ? `<footer class="dock actions">
+      <button class="act" id="mMerge" disabled>${icon.merge}<span>Unir</span></button>
+      <button class="act" id="mShare" disabled>${icon.share}<span>Compartir</span></button>
+      <button class="act danger" id="mDel" disabled>${icon.trash}<span>Borrar</span></button>
+    </footer>` : `<footer class="dock">
       <button class="btn ghost" id="import">${icon.file}<span>Importar</span></button>
       <button class="btn primary big" id="scan">${icon.camera}<span>Escanear</span></button>
-    </footer>`;
-  const docs = await db.getAllDocs();
+    </footer>`}`;
   const thumbs = {};
   for (const d of docs) {
     const first = d.pageIds[0] && await db.getPage(d.pageIds[0]);
     if (first?.thumbId) { const b = await db.getBlob(first.thumbId); if (b) thumbs[d.id] = blobUrl(b); }
   }
+  const order = id => [...sel].indexOf(id) + 1;
   const draw = q => {
     const term = q.trim().toLowerCase();
     const list = docs.filter(d => !term || d.name.toLowerCase().includes(term) || (d.text || '').toLowerCase().includes(term));
     $('#list').innerHTML = list.length ? list.map(d => `
-      <button class="doc-item" data-id="${d.id}">
-        <span class="doc-thumb">${thumbs[d.id] ? `<img src="${thumbs[d.id]}" alt="">` : icon.file}</span>
-        <span class="doc-info"><b>${esc(d.name)}</b><small>${fmtDate(d.updated)} · ${d.pageIds.length} ${d.pageIds.length === 1 ? 'página' : 'páginas'}</small></span>
-      </button>`).join('') : (docs.length ? `<p class="empty">No hay documentos con “${esc(q)}”.</p>` : `
+      <div class="doc-row">
+        <button class="doc-item ${sel.has(d.id) ? 'sel' : ''}" data-id="${d.id}">
+          <span class="doc-thumb">${thumbs[d.id] ? `<img src="${thumbs[d.id]}" alt="">` : icon.file}${sel.has(d.id) ? `<i class="sel-n">${order(d.id)}</i>` : ''}</span>
+          <span class="doc-info"><b>${esc(d.name)}</b><small>${fmtDate(d.updated)} · ${d.pageIds.length} ${d.pageIds.length === 1 ? 'página' : 'páginas'}</small></span>
+        </button>
+        ${selecting || !d.pageIds.length ? '' : `<button class="icon-btn row-share" data-share="${d.id}" aria-label="Compartir ${esc(d.name)}">${icon.share}</button>`}
+      </div>`).join('') : (docs.length ? `<p class="empty">No hay documentos con “${esc(q)}”.</p>` : `
       <div class="empty-state">
         <div class="empty-art">${icon.scan}</div>
         <h2>Tu biblioteca está vacía</h2>
         <p>Toca <b>Escanear</b> para fotografiar una hoja: la app encuentra los bordes, la endereza y la limpia. También puedes importar fotos o un PDF.</p>
         <p class="muted small">Todo se guarda solo en este teléfono.</p>
       </div>`);
+    if (selecting) {
+      $('#selTitle').textContent = sel.size ? `${sel.size} ${sel.size === 1 ? 'elegido' : 'elegidos'}` : 'Elige documentos';
+      $('#mMerge').disabled = sel.size < 2;
+      $('#mShare').disabled = $('#mDel').disabled = sel.size === 0;
+    }
   };
   draw('');
   $('#q').addEventListener('input', e => draw(e.target.value));
   $('#list').addEventListener('click', e => {
+    const sh = e.target.closest('[data-share]');
+    if (sh) { const d = docs.find(x => x.id === sh.dataset.share); if (d) shareFlow([d]); return; }
     const b = e.target.closest('.doc-item');
-    if (b) go({ screen: 'doc', docId: b.dataset.id });
+    if (!b) return;
+    if (selecting) { sel.has(b.dataset.id) ? sel.delete(b.dataset.id) : sel.add(b.dataset.id); draw($('#q').value); }
+    else go({ screen: 'doc', docId: b.dataset.id });
   });
-  $('#scan').onclick = () => go({ screen: 'camera' });
-  $('#import').onclick = () => importInto(null);
-  $('#about').onclick = about;
+  if (!selecting) {
+    $('#scan').onclick = () => go({ screen: 'camera' });
+    $('#import').onclick = () => importInto(null);
+    $('#about').onclick = about;
+    $('#selStart') && ($('#selStart').onclick = () => go({ screen: 'home', selecting: true }));
+    return;
+  }
+  const chosen = () => [...sel].map(id => docs.find(d => d.id === id)).filter(Boolean);
+  $('#selCancel').onclick = () => history.back();
+  $('#mShare').onclick = () => shareFlow(chosen());
+  $('#mMerge').onclick = async () => {
+    const list = chosen();
+    const r = await mergeDialog(list, `${list[0].name} (unido)`);
+    if (!r) return;
+    const nd = await withBusy('Uniendo documentos…', async say => {
+      const nd = await P.newDoc(r.name);
+      await P.appendDocs(nd, list, say);
+      if (r.removeOriginals) for (const d of list) await db.deleteDoc(d);
+      return nd;
+    });
+    if (!nd) return;
+    toast(`Listo: ${nd.pageIds.length} páginas en “${nd.name}”`, 3200);
+    go({ screen: 'doc', docId: nd.id }, true);
+  };
+  $('#mDel').onclick = async () => {
+    const list = chosen();
+    const pages = list.reduce((s, d) => s + d.pageIds.length, 0);
+    if (!await confirmDialog(`¿Borrar ${list.length} ${list.length === 1 ? 'documento' : 'documentos'}?`, `Se borrarán ${pages} páginas de este teléfono. No se puede deshacer.`, 'Borrar', true)) return;
+    await withBusy('Borrando…', async () => { for (const d of list) await db.deleteDoc(d); });
+    toast('Documentos borrados');
+    go({ screen: 'home' }, true);
+  };
+}
+
+// Nombre del documento unido y si se borran los originales.
+function mergeDialog(list, defName, intoExisting = false) {
+  return new Promise(resolve => {
+    sheet(`
+      <h3>${intoExisting ? 'Agregar documentos al final' : `Unir ${list.length} documentos`}</h3>
+      <p class="muted small">${list.map((d, i) => `${i + 1}. ${esc(d.name)} (${d.pageIds.length} pág.)`).join('<br>')}</p>
+      <form class="stack" id="mf">
+        ${intoExisting ? '' : `<label class="small muted">Nombre del documento nuevo<input class="input" name="name" value="${esc(defName)}" maxlength="120" autocomplete="off"></label>`}
+        <label class="check"><input type="checkbox" name="rm"><span>Borrar los documentos originales después de unir</span></label>
+        <div class="row end"><button type="button" class="btn ghost" data-v="">Cancelar</button>
+        <button class="btn primary" type="submit">${icon.merge}<span>Unir</span></button></div>
+      </form>`, (wrap, close) => {
+      $('#mf', wrap).onsubmit = e => {
+        e.preventDefault();
+        const f = new FormData(e.target);
+        close('ok');
+        resolve({ name: (f.get('name') || '').trim() || defName, removeOriginals: !!f.get('rm') });
+      };
+    }).then(v => { if (v !== 'ok') resolve(null); });
+  });
 }
 
 async function importInto(doc) {
   const v = await sheet(`
     <h3>Importar</h3>
     <button class="menu-item" data-v="img">${icon.image}<span><b>Fotos de la galería</b><small>Se detectan los bordes de cada hoja</small></span></button>
-    <button class="menu-item" data-v="pdf">${icon.pdf}<span><b>Archivo PDF</b><small>Cada página del PDF se vuelve una página</small></span></button>
+    <button class="menu-item" data-v="pdf">${icon.pdf}<span><b>Archivo PDF</b><small>Puedes elegir varios: se unen en un solo documento</small></span></button>
     <button class="menu-item" data-v="cam">${icon.camera}<span><b>Cámara del teléfono</b><small>Usa la app de cámara normal</small></span></button>`);
   if (!v) return;
-  const files = v === 'pdf' ? await pickFiles('application/pdf,.pdf', false)
+  const files = v === 'pdf' ? await pickFiles('application/pdf,.pdf', true)
     : v === 'cam' ? await pickFiles('image/*', false, 'environment')
       : await pickFiles('image/*', true);
   if (!files.length) return;
   const ok = await withBusy('Importando…', async say => {
-    const canvases = v === 'pdf' ? await P.importPdf(files[0], say) : await P.importImages(files, say);
+    const canvases = [];
+    if (v === 'pdf') for (const f of files) canvases.push(...await P.importPdf(f, m => say(files.length > 1 ? `${f.name}: ${m}` : m)));
+    else canvases.push(...await P.importImages(files, say));
     const target = doc || await P.newDoc(v === 'pdf' ? files[0].name.replace(/\.pdf$/i, '') : undefined);
     const pages = [];
     for (let i = 0; i < canvases.length; i++) {
@@ -565,36 +641,96 @@ async function DocScreen(state) {
   document.title = doc.name;
   const pages = await P.loadPages(doc);
   let sorting = !!state.sorting;
+  const selecting = !!state.selecting && pages.length > 0;
+  if (selecting) sorting = false;
+  const sel = new Set();
   const thumbs = {};
   for (const p of pages) { const b = await db.getBlob(p.thumbId); if (b) thumbs[p.id] = blobUrl(b); }
 
   app.innerHTML = `
     <header class="bar">
-      <button class="icon-btn" id="back" aria-label="Volver">${icon.back}</button>
+      ${selecting ? `<button class="icon-btn" id="selCancel" aria-label="Cancelar selección">${icon.close}</button>
+        <b class="bar-title" id="selTitle">Elige páginas</b>
+        <button class="chip" id="selAll">Todas</button>`
+      : `<button class="icon-btn" id="back" aria-label="Volver">${icon.back}</button>
       <button class="title-btn" id="rename"><b>${esc(doc.name)}</b>${icon.edit}</button>
-      <button class="icon-btn" id="more" aria-label="Más opciones">${icon.more}</button>
+      <button class="icon-btn" id="more" aria-label="Más opciones">${icon.more}</button>`}
     </header>
     <main class="content">
       <div class="doc-meta"><span>${pages.length} ${pages.length === 1 ? 'página' : 'páginas'} · ${fmtDate(doc.updated)}</span>
-        ${pages.length > 1 ? `<button class="chip ${sorting ? 'on' : ''}" id="sort">${icon.sort}<span>${sorting ? 'Terminar' : 'Ordenar'}</span></button>` : ''}</div>
-      <div class="grid ${sorting ? 'sorting' : ''}">
+        ${!selecting && pages.length > 1 ? `<span class="row nowrap">
+          <button class="chip" id="selStart">${icon.select}<span>Elegir</span></button>
+          <button class="chip ${sorting ? 'on' : ''}" id="sort">${icon.sort}<span>${sorting ? 'Terminar' : 'Ordenar'}</span></button></span>` : ''}</div>
+      <div class="grid ${sorting ? 'sorting' : ''} ${selecting ? 'selecting' : ''}">
         ${pages.map((p, i) => `
           <div class="tile" data-id="${p.id}">
             <button class="tile-img" data-open="${p.id}">${thumbs[p.id] ? `<img src="${thumbs[p.id]}" alt="Página ${i + 1}">` : ''}</button>
             <span class="tile-n">${i + 1}</span>
+            ${p.sigs?.length ? `<span class="tile-sig" title="Firmada">${icon.sign}</span>` : ''}
+            ${selecting ? `<span class="tile-check">${icon.check}</span>` : ''}
             ${sorting ? `<div class="tile-move">
               <button class="mini" data-mv="-1" data-i="${i}" ${i === 0 ? 'disabled' : ''} aria-label="Mover antes">${icon.left}</button>
               <button class="mini" data-mv="1" data-i="${i}" ${i === pages.length - 1 ? 'disabled' : ''} aria-label="Mover después">${icon.right}</button></div>` : ''}
           </div>`).join('')}
-        <button class="tile add" id="addTile">${icon.plus}<span>Agregar</span></button>
+        ${selecting ? '' : `<button class="tile add" id="addTile">${icon.plus}<span>Agregar</span></button>`}
       </div>
     </main>
-    <footer class="dock actions">
+    ${selecting ? `<footer class="dock actions">
+      <button class="act" id="sShare" disabled>${icon.share}<span>Compartir</span></button>
+      <button class="act" id="sSplit" disabled>${icon.split}<span>Separar</span></button>
+      <button class="act danger" id="sDel" disabled>${icon.trash}<span>Borrar</span></button>
+    </footer>` : `<footer class="dock actions">
+      <button class="act share-act" id="share" ${pages.length ? '' : 'disabled'}>${icon.share}<span>Compartir</span></button>
       <button class="act" id="pdf" ${pages.length ? '' : 'disabled'}>${icon.pdf}<span>PDF</span></button>
       <button class="act" id="jpg" ${pages.length ? '' : 'disabled'}>${icon.image}<span>JPG</span></button>
       <button class="act" id="ocrAll" ${pages.length ? '' : 'disabled'}>${icon.text}<span>Texto</span></button>
       <button class="act" id="addBtn">${icon.plus}<span>Agregar</span></button>
-    </footer>`;
+    </footer>`}`;
+
+  const grid = $('.grid');
+  if (selecting) {
+    const chosen = () => pages.filter(p => sel.has(p.id));
+    const refresh = () => {
+      $$('.tile', grid).forEach(t => t.classList.toggle('sel', sel.has(t.dataset.id)));
+      $('#selTitle').textContent = sel.size ? `${sel.size} de ${pages.length}` : 'Elige páginas';
+      $('#sShare').disabled = $('#sDel').disabled = sel.size === 0;
+      $('#sSplit').disabled = sel.size === 0 || sel.size === pages.length;
+      $('#selAll').textContent = sel.size === pages.length ? 'Ninguna' : 'Todas';
+    };
+    grid.addEventListener('click', e => {
+      const t = e.target.closest('.tile');
+      if (!t) return;
+      sel.has(t.dataset.id) ? sel.delete(t.dataset.id) : sel.add(t.dataset.id);
+      refresh();
+    });
+    $('#selAll').onclick = () => { if (sel.size === pages.length) sel.clear(); else pages.forEach(p => sel.add(p.id)); refresh(); };
+    $('#selCancel').onclick = () => history.back();
+    $('#sShare').onclick = () => shareFlow([{ ...doc, pageIds: chosen().map(p => p.id) }], chosen());
+    $('#sSplit').onclick = async () => {
+      const list = chosen();
+      const nums = list.map(p => pages.indexOf(p) + 1);
+      const name = await promptDialog(`Separar ${list.length} ${list.length === 1 ? 'página' : 'páginas'} en un documento nuevo`, `${doc.name} (pág. ${rangeText(nums)})`);
+      if (!name) return;
+      const nd = await withBusy('Separando…', () => P.movePagesToNewDoc(doc, list.map(p => p.id), name));
+      if (!nd) return;
+      toast(`Se separaron ${list.length} páginas en “${nd.name}”`, 3200);
+      history.replaceState({ screen: 'doc', docId: doc.id }, '', '#doc');
+      go({ screen: 'doc', docId: nd.id });
+    };
+    $('#sDel').onclick = async () => {
+      const list = chosen();
+      if (!await confirmDialog(`¿Borrar ${list.length} ${list.length === 1 ? 'página' : 'páginas'}?`, 'Se quitarán del documento. No se puede deshacer.', 'Borrar', true)) return;
+      await withBusy('Borrando…', async () => {
+        doc.pageIds = doc.pageIds.filter(id => !sel.has(id));
+        doc.updated = Date.now();
+        await db.putDoc(doc);
+        for (const p of list) await db.deletePage(p);
+      });
+      toast('Páginas borradas');
+      history.back();
+    };
+    return;
+  }
 
   $('#back').onclick = () => history.back();
   $('#rename').onclick = async () => {
@@ -602,7 +738,8 @@ async function DocScreen(state) {
     if (v) { doc.name = v; doc.updated = Date.now(); await db.putDoc(doc); render(current); }
   };
   $('#sort') && ($('#sort').onclick = () => { history.replaceState({ ...state, sorting: !sorting }, '', '#doc'); render(history.state); });
-  $('.grid').addEventListener('click', async e => {
+  $('#selStart') && ($('#selStart').onclick = () => go({ screen: 'doc', docId: doc.id, selecting: true }));
+  grid.addEventListener('click', async e => {
     const mv = e.target.closest('[data-mv]');
     if (mv) {
       const i = +mv.dataset.i, j = i + +mv.dataset.mv;
@@ -619,12 +756,15 @@ async function DocScreen(state) {
     const v = await sheet(`
       <h3>Agregar páginas</h3>
       <button class="menu-item" data-v="cam">${icon.camera}<span><b>Escanear con la cámara</b></span></button>
-      <button class="menu-item" data-v="imp">${icon.file}<span><b>Importar fotos o PDF</b></span></button>`);
+      <button class="menu-item" data-v="imp">${icon.file}<span><b>Importar fotos o PDF</b></span></button>
+      <button class="menu-item" data-v="docs">${icon.merge}<span><b>Unir con otro documento</b><small>Sus páginas se agregan al final de este</small></span></button>`);
     if (v === 'cam') go({ screen: 'camera', docId: doc.id, fromDoc: true });
     if (v === 'imp') importInto(doc);
+    if (v === 'docs') mergeInto(doc);
   };
   $('#addTile').onclick = add;
   $('#addBtn').onclick = add;
+  $('#share').onclick = () => shareFlow([doc], pages);
   $('#pdf').onclick = () => exportSheet(doc, pages, 'pdf');
   $('#jpg').onclick = () => exportSheet(doc, pages, 'jpg');
   $('#ocrAll').onclick = () => ocrSheet(doc, pages);
@@ -632,14 +772,121 @@ async function DocScreen(state) {
     const v = await sheet(`
       <h3>${esc(doc.name)}</h3>
       <button class="menu-item" data-v="rename">${icon.edit}<span><b>Cambiar nombre</b></span></button>
+      <button class="menu-item" data-v="merge">${icon.merge}<span><b>Unir con otro documento</b><small>Agrega sus páginas al final de este</small></span></button>
+      ${pages.length > 1 ? `<button class="menu-item" data-v="pick">${icon.split}<span><b>Dividir: elegir páginas</b><small>Las páginas elegidas pasan a un documento nuevo</small></span></button>
+      <button class="menu-item" data-v="each">${icon.split}<span><b>Dividir: una página por documento</b><small>Se hace una copia de cada página; este documento no cambia</small></span></button>` : ''}
       <button class="menu-item danger" data-v="del">${icon.trash}<span><b>Borrar documento</b></span></button>`);
     if (v === 'rename') $('#rename').click();
+    if (v === 'merge') mergeInto(doc);
+    if (v === 'pick') go({ screen: 'doc', docId: doc.id, selecting: true });
+    if (v === 'each') {
+      if (!await confirmDialog('¿Una página por documento?', `Se crearán ${pages.length} documentos nuevos, uno por página. “${doc.name}” se queda como está.`, 'Dividir')) return;
+      const n = await withBusy('Dividiendo…', async say => {
+        // Del último al primero, para que en la biblioteca queden en orden (pág. 1 arriba).
+        for (let i = pages.length - 1; i >= 0; i--) {
+          say(`Página ${pages.length - i} de ${pages.length}…`);
+          const nd = await P.newDoc(`${doc.name} (pág. ${i + 1})`);
+          await P.addPagesToDoc(nd, [await P.copyPage(pages[i], nd.id)]);
+        }
+        return pages.length;
+      });
+      if (n) { toast(`Se crearon ${n} documentos`, 3000); go({ screen: 'home' }); }
+    }
     if (v === 'del' && await confirmDialog('¿Borrar el documento?', `Se borrarán “${doc.name}” y sus ${pages.length} páginas de este teléfono. No se puede deshacer.`, 'Borrar', true)) {
       await db.deleteDoc(doc);
       toast('Documento borrado');
       go({ screen: 'home' }, true);
     }
   };
+}
+
+// "1-3, 5" a partir de números de página.
+function rangeText(nums) {
+  const out = [];
+  for (let i = 0; i < nums.length; i++) {
+    let j = i;
+    while (j + 1 < nums.length && nums[j + 1] === nums[j] + 1) j++;
+    out.push(j > i ? `${nums[i]}-${nums[j]}` : `${nums[i]}`);
+    i = j;
+  }
+  return out.join(', ');
+}
+
+// Elegir otros documentos y agregar sus páginas al final de este.
+async function mergeInto(doc) {
+  const others = (await db.getAllDocs()).filter(d => d.id !== doc.id && d.pageIds.length);
+  if (!others.length) { toast('No hay otros documentos para unir'); return; }
+  const picked = await new Promise(resolve => {
+    const order = [];
+    sheet(`
+      <h3>Unir con “${esc(doc.name)}”</h3>
+      <p class="muted small">Toca los documentos en el orden en que quieres agregarlos al final.</p>
+      <div class="pick-list">${others.map(d => `<button type="button" class="pick" data-id="${d.id}"><i></i><span><b>${esc(d.name)}</b><small>${d.pageIds.length} ${d.pageIds.length === 1 ? 'página' : 'páginas'} · ${fmtDate(d.updated)}</small></span></button>`).join('')}</div>
+      <div class="row end"><button class="btn ghost" data-v="">Cancelar</button><button class="btn primary" id="pickOk" disabled>Siguiente</button></div>`, (wrap, close) => {
+      $('.pick-list', wrap).onclick = e => {
+        const b = e.target.closest('.pick');
+        if (!b) return;
+        const k = order.indexOf(b.dataset.id);
+        k >= 0 ? order.splice(k, 1) : order.push(b.dataset.id);
+        $$('.pick', wrap).forEach(x => { const n = order.indexOf(x.dataset.id); x.classList.toggle('on', n >= 0); $('i', x).textContent = n >= 0 ? n + 1 : ''; });
+        $('#pickOk', wrap).disabled = !order.length;
+      };
+      $('#pickOk', wrap).onclick = () => { close('ok'); resolve(order.map(id => others.find(d => d.id === id))); };
+    }).then(v => { if (v !== 'ok') resolve(null); });
+  });
+  if (!picked) return;
+  const r = await mergeDialog(picked, doc.name, true);
+  if (!r) return;
+  const n = await withBusy('Uniendo…', async say => {
+    const n = await P.appendDocs(doc, picked, say);
+    if (r.removeOriginals) for (const d of picked) await db.deleteDoc(d);
+    return n;
+  });
+  if (n == null) return;
+  toast(`Se agregaron ${n} páginas`, 3000);
+  render(current);
+}
+
+// ---------- COMPARTIR ----------
+// Un toque: arma el PDF y abre el menú del teléfono (WhatsApp, Correo, Drive…).
+async function shareFlow(docs, pagesOfSingle) {
+  const single = docs.length === 1;
+  const v = await sheet(`
+    <h3>Compartir ${single ? `“${esc(docs[0].name)}”` : `${docs.length} documentos`}</h3>
+    <button class="menu-item" data-v="wa">${icon.share}<span><b>WhatsApp o mensajes</b><small>PDF ligero, se envía rápido</small></span></button>
+    <button class="menu-item" data-v="mail">${icon.pdf}<span><b>Correo o Drive</b><small>PDF en alta calidad</small></span></button>
+    ${single ? `<button class="menu-item" data-v="jpg">${icon.image}<span><b>Como imágenes JPG</b><small>Una imagen por página</small></span></button>` : ''}
+    <p class="muted small">Después eliges la app (WhatsApp, Correo, Drive…) en el menú del teléfono.</p>`);
+  if (!v) return;
+  const light = v === 'wa';
+  const files = await withBusy('Preparando…', async say => {
+    const out = [];
+    for (const d of docs) {
+      const pages = single && pagesOfSingle ? pagesOfSingle : await P.loadPages(d);
+      if (!pages.length) continue;
+      if (v === 'jpg') out.push(...await P.exportJpgs(d, pages, { light: false }));
+      else out.push(await P.exportPdf(d, pages, { paper: P.prefs.paper, light }, say));
+    }
+    return out;
+  });
+  if (files?.length) deliver(files, single ? docs[0].name : 'Documentos');
+}
+
+async function deliver(files, title) {
+  if (!P.canShareFiles(files)) { P.downloadFiles(files); toast('Este navegador no permite compartir; se guardó en el teléfono.', 3500); return; }
+  try { await P.shareFiles(files, title); return; }
+  catch (e) {
+    if (e?.name !== 'NotAllowedError') { toast('No se pudo compartir; se guardará en el teléfono.'); P.downloadFiles(files); return; }
+  }
+  // El teléfono pide un toque nuevo cuando el archivo tardó en prepararse.
+  const total = files.reduce((s, f) => s + f.size, 0);
+  const a = await sheet(`
+    <h3>Listo para compartir</h3>
+    <p class="muted">${files.length === 1 ? esc(files[0].name) : `${files.length} archivos`} · ${fmtSize(total)}</p>
+    <div class="stack"><button class="btn primary" data-v="share">${icon.share}<span>Compartir</span></button>
+    <button class="btn ghost" data-v="save">${icon.download}<span>Guardar en el teléfono</span></button></div>`);
+  if (a === 'share') { try { await P.shareFiles(files, title); } catch { P.downloadFiles(files); } }
+  if (a === 'save') P.downloadFiles(files);
 }
 
 async function exportSheet(doc, pages, kind) {
@@ -729,6 +976,191 @@ async function ocrSheet(doc, pages) {
   });
 }
 
+// ---------- FIRMA (opcional) ----------
+// Las firmas dibujadas se guardan en el teléfono para volver a usarlas.
+const sigStore = {
+  get ids() { try { return JSON.parse(localStorage.getItem('n360.sigs') || '[]'); } catch { return []; } },
+  set ids(v) { localStorage.setItem('n360.sigs', JSON.stringify(v.slice(0, 4))); },
+};
+
+async function signFlow(page, rerender) {
+  if (page.sigs?.length) {
+    const v = await sheet(`
+      <h3>Firma</h3>
+      <button class="menu-item" data-v="add">${icon.sign}<span><b>Agregar otra firma</b></span></button>
+      <button class="menu-item" data-v="undo">${icon.rotL}<span><b>Quitar la última firma</b></span></button>
+      <button class="menu-item danger" data-v="clear">${icon.trash}<span><b>Quitar todas las firmas de esta página</b></span></button>`);
+    if (!v) return;
+    if (v !== 'add') {
+      const gone = v === 'undo' ? [page.sigs.pop()] : page.sigs.splice(0);
+      await db.deleteBlobs(gone.map(s => s.blobId));
+      await rerender('Quitando firma…');
+      return;
+    }
+  }
+  const sigBlob = await chooseSignature();
+  if (!sigBlob) return;
+  const pageBlob = await db.getBlob(page.outId);
+  const pos = await placeSignature(pageBlob, sigBlob);
+  if (!pos) return;
+  page.sigs = [...(page.sigs || []), { ...pos, blobId: await db.putBlob(sigBlob) }];
+  await rerender('Firmando…');
+  toast('Firma colocada. Se incluye al compartir o exportar.', 3000);
+}
+
+async function chooseSignature() {
+  const ids = sigStore.ids;
+  const saved = [];
+  for (const id of ids) { const b = await db.getBlob(id); if (b) saved.push({ id, b }); }
+  if (saved.length !== ids.length) sigStore.ids = saved.map(s => s.id);
+  if (!saved.length) return drawNewSignature();
+  const v = await sheet(`
+    <h3>Elige la firma</h3>
+    <div class="sig-list">${saved.map(s => `<div class="sig-item"><button class="sig-pick" data-v="use:${s.id}"><img src="${blobUrl(s.b)}" alt="Firma guardada"></button>
+      <button class="icon-btn danger" data-v="del:${s.id}" aria-label="Borrar esta firma">${icon.trash}</button></div>`).join('')}</div>
+    <button class="menu-item" data-v="new">${icon.plus}<span><b>Dibujar una firma nueva</b></span></button>`);
+  if (!v) return null;
+  if (v === 'new') return drawNewSignature();
+  const [act, id] = v.split(':');
+  if (act === 'del') {
+    if (await confirmDialog('¿Borrar esta firma guardada?', 'Las páginas que ya firmaste no cambian.', 'Borrar', true)) {
+      sigStore.ids = sigStore.ids.filter(x => x !== id);
+      await db.deleteBlobs([id]);
+    }
+    return chooseSignature();
+  }
+  return saved.find(s => s.id === id)?.b || null;
+}
+
+async function drawNewSignature() {
+  const blob = await signaturePad();
+  if (!blob) return null;
+  const id = await db.putBlob(blob);
+  sigStore.ids = [id, ...sigStore.ids];
+  return blob;
+}
+
+// Recuadro para dibujar la firma con el dedo.
+function signaturePad() {
+  return new Promise(resolve => {
+    const el = document.createElement('div');
+    el.className = 'sigpad';
+    el.innerHTML = `
+      <header class="bar dark"><button class="icon-btn" id="spX" aria-label="Cancelar">${icon.close}</button>
+        <b class="bar-title">Dibuja tu firma</b><span class="icon-btn"></span></header>
+      <div class="sigpad-stage"><canvas></canvas><div class="sig-line"></div><p class="sig-ph">Firma aquí con el dedo</p></div>
+      <div class="sigpad-tools">
+        <div class="row nowrap"><button class="ink on" data-ink="#111827" aria-label="Tinta negra"><span style="background:#111827"></span></button>
+          <button class="ink" data-ink="#1d3fa8" aria-label="Tinta azul"><span style="background:#1d3fa8"></span></button></div>
+        <button class="btn ghost" id="spClear">Borrar</button>
+        <button class="btn primary" id="spOk">${icon.check}<span>Guardar</span></button>
+      </div>`;
+    document.body.appendChild(el);
+    const stage = $('.sigpad-stage', el), cv = $('canvas', el);
+    const dpr = Math.min(3, window.devicePixelRatio || 1);
+    const r = stage.getBoundingClientRect();
+    cv.width = Math.round(r.width * dpr); cv.height = Math.round(r.height * dpr);
+    const g = cv.getContext('2d');
+    g.lineCap = g.lineJoin = 'round';
+    let ink = '#111827', drawn = false, last = null, lastMid = null;
+    const pt = e => { const b = cv.getBoundingClientRect(); return { x: (e.clientX - b.left) * dpr, y: (e.clientY - b.top) * dpr, t: e.timeStamp }; };
+    const seg = p => {
+      // Trazo más delgado cuando el dedo va rápido, como una pluma.
+      const d = Math.hypot(p.x - last.x, p.y - last.y), dt = Math.max(1, p.t - last.t);
+      const w = Math.max(1.6, Math.min(4.2, 4.6 - (d / dt) * 0.9)) * dpr;
+      const mid = { x: (last.x + p.x) / 2, y: (last.y + p.y) / 2 };
+      g.strokeStyle = ink; g.lineWidth = w;
+      g.beginPath(); g.moveTo(lastMid.x, lastMid.y); g.quadraticCurveTo(last.x, last.y, mid.x, mid.y); g.stroke();
+      last = p; lastMid = mid;
+    };
+    cv.addEventListener('pointerdown', e => {
+      cv.setPointerCapture(e.pointerId);
+      last = pt(e); lastMid = last;
+      g.fillStyle = ink; g.beginPath(); g.arc(last.x, last.y, 1.6 * dpr, 0, Math.PI * 2); g.fill();
+      drawn = true; $('.sig-ph', el).classList.add('hidden');
+    });
+    cv.addEventListener('pointermove', e => {
+      if (!last) return;
+      const co = e.getCoalescedEvents?.();
+      for (const ce of (co && co.length ? co : [e])) seg(pt(ce));
+    });
+    const up = () => { last = null; };
+    cv.addEventListener('pointerup', up); cv.addEventListener('pointercancel', up);
+    const done = v => { el.remove(); resolve(v); };
+    $('#spX', el).onclick = () => done(null);
+    $('#spClear', el).onclick = () => { g.clearRect(0, 0, cv.width, cv.height); drawn = false; $('.sig-ph', el).classList.remove('hidden'); };
+    $$('.ink', el).forEach(b => b.onclick = () => { ink = b.dataset.ink; $$('.ink', el).forEach(x => x.classList.toggle('on', x === b)); });
+    $('#spOk', el).onclick = async () => {
+      if (!drawn) { toast('Primero dibuja tu firma'); return; }
+      // Recorta al tamaño de la firma (fondo transparente).
+      const d = g.getImageData(0, 0, cv.width, cv.height).data;
+      let x0 = cv.width, y0 = cv.height, x1 = -1, y1 = -1;
+      for (let y = 0; y < cv.height; y++) for (let x = 0; x < cv.width; x++) {
+        if (d[(y * cv.width + x) * 4 + 3] > 8) { if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
+      }
+      if (x1 < 0) { toast('Primero dibuja tu firma'); return; }
+      const pad = Math.round(6 * dpr);
+      x0 = Math.max(0, x0 - pad); y0 = Math.max(0, y0 - pad); x1 = Math.min(cv.width - 1, x1 + pad); y1 = Math.min(cv.height - 1, y1 + pad);
+      const out = makeCanvas(x1 - x0 + 1, y1 - y0 + 1);
+      out.getContext('2d').drawImage(cv, x0, y0, out.width, out.height, 0, 0, out.width, out.height);
+      out.toBlob(b => done(b), 'image/png');
+    };
+  });
+}
+
+// Colocar la firma sobre la página: arrastrar para mover, barra para el tamaño.
+function placeSignature(pageBlob, sigBlob) {
+  return new Promise(resolve => {
+    const el = document.createElement('div');
+    el.className = 'crop place';
+    const pu = URL.createObjectURL(pageBlob), su = URL.createObjectURL(sigBlob);
+    el.innerHTML = `
+      <header class="bar dark"><button class="icon-btn" id="plX" aria-label="Cancelar">${icon.close}</button>
+        <b class="bar-title">Arrastra la firma a su lugar</b><span class="icon-btn"></span></header>
+      <div class="crop-stage"><img class="crop-img" src="${pu}" alt="Página"><img class="sig-ov" src="${su}" alt="Firma"></div>
+      <div class="place-tools">
+        <label class="size-row"><span>Tamaño</span><input type="range" id="plSize" min="8" max="70" value="30"></label>
+        <button class="btn primary" id="plOk">${icon.check}<span>Colocar</span></button>
+      </div>`;
+    document.body.appendChild(el);
+    const stage = $('.crop-stage', el), img = $('.crop-img', el), sig = $('.sig-ov', el), size = $('#plSize', el);
+    let box = null, pos = { x: 0.55, y: 0.78 }, w = 0.3, aspect = 0.4;
+    const layout = () => {
+      if (!img.naturalWidth) return;
+      const sr = stage.getBoundingClientRect(), pad = 14;
+      const s = Math.min((sr.width - pad * 2) / img.naturalWidth, (sr.height - pad * 2) / img.naturalHeight);
+      const iw = img.naturalWidth * s, ih = img.naturalHeight * s;
+      box = { l: (sr.width - iw) / 2, t: (sr.height - ih) / 2, w: iw, h: ih };
+      Object.assign(img.style, { left: box.l + 'px', top: box.t + 'px', width: iw + 'px', height: ih + 'px' });
+      place();
+    };
+    const place = () => {
+      if (!box) return;
+      const sw = w * box.w, sh = sw * aspect;
+      pos.x = Math.min(Math.max(pos.x, 0), 1 - w);
+      pos.y = Math.min(Math.max(pos.y, 0), Math.max(0, 1 - sh / box.h));
+      Object.assign(sig.style, { left: box.l + pos.x * box.w + 'px', top: box.t + pos.y * box.h + 'px', width: sw + 'px' });
+    };
+    img.onload = layout;
+    sig.onload = () => { aspect = sig.naturalHeight / sig.naturalWidth; place(); };
+    if (img.complete) layout();
+    const ro = new ResizeObserver(layout); ro.observe(stage);
+    size.oninput = () => { const cx = pos.x + w / 2; w = size.value / 100; pos.x = cx - w / 2; place(); };
+    let drag = null;
+    sig.addEventListener('pointerdown', e => { sig.setPointerCapture(e.pointerId); drag = { x: e.clientX, y: e.clientY, p: { ...pos } }; sig.classList.add('active'); });
+    sig.addEventListener('pointermove', e => {
+      if (!drag || !box) return;
+      pos = { x: drag.p.x + (e.clientX - drag.x) / box.w, y: drag.p.y + (e.clientY - drag.y) / box.h };
+      place();
+    });
+    const up = () => { drag = null; sig.classList.remove('active'); };
+    sig.addEventListener('pointerup', up); sig.addEventListener('pointercancel', up);
+    const done = v => { ro.disconnect(); el.remove(); URL.revokeObjectURL(pu); URL.revokeObjectURL(su); resolve(v); };
+    $('#plX', el).onclick = () => done(null);
+    $('#plOk', el).onclick = () => done({ x: pos.x, y: pos.y, w });
+  });
+}
+
 // ---------- PÁGINA ----------
 async function PageScreen(state) {
   const doc = await db.getDoc(state.docId);
@@ -755,6 +1187,7 @@ async function PageScreen(state) {
       <button class="act" id="rr">${icon.rotR}<span>Girar</span></button>
       <button class="act" id="crop">${icon.crop}<span>Recortar</span></button>
       <button class="act" id="txt">${icon.text}<span>Texto</span></button>
+      <button class="act" id="sign">${icon.sign}<span>Firmar</span></button>
     </footer>`;
 
   const show = async () => {
@@ -785,6 +1218,7 @@ async function PageScreen(state) {
     if (q) { page.quad = q; await rerender('Enderezando…'); }
   };
   $('#txt').onclick = () => ocrSheet(doc, [page]);
+  $('#sign').onclick = () => signFlow(page, rerender);
   $('#del').onclick = async () => {
     if (!await confirmDialog('¿Borrar esta página?', 'Se quitará del documento. No se puede deshacer.', 'Borrar', true)) return;
     doc.pageIds.splice(idx, 1);

@@ -18,6 +18,7 @@ export async function renderPage(page, srcCanvas) {
   let c = warp(src, page.quad);
   c = rotateCanvas(c, page.rot || 0);
   c = applyFilter(c, page.filter);
+  if (page.sigs?.length) await drawSigs(c, page.sigs);
   const out = await canvasToBlob(c, page.filter === 'bw' ? 0.85 : 0.92);
   const thumb = await canvasToBlob(scaleCanvas(c, 480), 0.82);
   await db.deleteBlobs([page.outId, page.thumbId]);
@@ -27,6 +28,19 @@ export async function renderPage(page, srcCanvas) {
   page.ocr = null; // el texto anterior ya no corresponde
   await db.putPage(page);
   return page;
+}
+
+// Firmas colocadas en la página: posición y ancho relativos a la hoja (0–1).
+async function drawSigs(c, sigs) {
+  const g = c.getContext('2d');
+  for (const s of sigs) {
+    const b = await db.getBlob(s.blobId);
+    if (!b) continue;
+    const img = await createImageBitmap(b);
+    const w = s.w * c.width, h = w * img.height / img.width;
+    g.drawImage(img, s.x * c.width, s.y * c.height, w, h);
+    img.close?.();
+  }
 }
 
 // Crea una página desde un canvas (foto o imagen). Si quad es null, intenta detectarlo.
@@ -59,6 +73,49 @@ export async function addPagesToDoc(doc, pages) {
   doc.pageIds.push(...pages.map(p => p.id));
   doc.updated = Date.now();
   await db.putDoc(doc);
+}
+
+// ---------- Unir y dividir ----------
+
+// Copia una página (con sus imágenes) a otro documento.
+export async function copyPage(page, docId) {
+  const dup = async id => id ? db.putBlob(await db.getBlob(id)) : id;
+  const copy = { ...page, id: db.uid(), docId, created: Date.now(),
+    srcId: await dup(page.srcId), outId: await dup(page.outId), thumbId: await dup(page.thumbId) };
+  if (page.sigs?.length) copy.sigs = await Promise.all(page.sigs.map(async s => ({ ...s, blobId: await dup(s.blobId) })));
+  await db.putPage(copy);
+  return copy;
+}
+
+// Agrega al documento destino una copia de todas las páginas de los otros documentos, en orden.
+export async function appendDocs(target, sources, onProgress) {
+  const copies = [];
+  for (const d of sources) {
+    const pages = await loadPages(d);
+    for (const p of pages) {
+      onProgress?.(`Uniendo página ${copies.length + 1}…`);
+      copies.push(await copyPage(p, target.id));
+    }
+  }
+  await addPagesToDoc(target, copies);
+  return copies.length;
+}
+
+// Pasa las páginas elegidas a un documento nuevo (se quitan del original).
+export async function movePagesToNewDoc(doc, pageIds, name) {
+  const nd = await newDoc(name);
+  for (const id of pageIds) {
+    const p = await db.getPage(id);
+    if (!p) continue;
+    p.docId = nd.id;
+    await db.putPage(p);
+    nd.pageIds.push(id);
+  }
+  doc.pageIds = doc.pageIds.filter(id => !pageIds.includes(id));
+  doc.updated = nd.updated = Date.now();
+  await db.putDoc(nd);
+  await db.putDoc(doc);
+  return nd;
 }
 
 // ---------- Importar ----------

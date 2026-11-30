@@ -29,4 +29,8 @@ export const icon = {
   scan: p('<path d="M4 8V4h4M16 4h4v4M20 16v4h-4M8 20H4v-4"/><path d="M7 12h10"/>'),
   full: p('<path d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5"/>'),
   magic: p('<path d="m4 20 10-10M14 4v3M12.5 5.5h3M19 9v3M17.5 10.5h3M18 3v2M17 4h2"/><path d="m12 8 2 2"/>'),
+  sign: p('<path d="M3 17c3-1 4-9 6-9s0 9 2 9 2-4 4-4 1 4 3 4h3"/><path d="M3 21h18"/>'),
+  merge: p('<path d="M6 3v5a4 4 0 0 0 4 4h4a4 4 0 0 1 4 4v5"/><path d="M18 3v5a4 4 0 0 1-4 4"/><path d="m15 18 3 3 3-3"/>'),
+  split: p('<path d="M12 3v6M12 9 6 15v6M12 9l6 6v6"/><path d="m3 18 3 3 3-3M15 18l3 3 3-3"/>'),
+  select: p('<rect x="3" y="3" width="18" height="18" rx="4"/><path d="m8 12 3 3 5-6"/>'),
 };

@@ -55,7 +55,7 @@ export const deleteBlobs = ids => tx('blobs', 'readwrite', t => {
 });
 
 export async function deletePage(page) {
-  await deleteBlobs([page.srcId, page.outId, page.thumbId]);
+  await deleteBlobs([page.srcId, page.outId, page.thumbId, ...(page.sigs || []).map(s => s.blobId)]);
   await tx('pages', 'readwrite', t => { t.objectStore('pages').delete(page.id); });
 }
 

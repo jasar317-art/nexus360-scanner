@@ -34,6 +34,7 @@ export default defineConfig({
         // Cada versión nueva se activa de inmediato (sin esperar a cerrar la app).
         skipWaiting: true,
         clientsClaim: true,
+        importScripts: ['sw-reload.js'],
         runtimeCaching: [{
           // Archivos del OCR: se guardan la primera vez que se usan.
           urlPattern: ({ url }) => url.pathname.includes('/ocr/'),

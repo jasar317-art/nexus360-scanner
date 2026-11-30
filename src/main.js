@@ -7,7 +7,7 @@ import * as ocr from './ocr.js';
 import { registerSW } from 'virtual:pwa-register';
 
 const app = document.getElementById('app');
-const VERSION = '1.4.1';
+const VERSION = '1.4.2';
 
 // ---------- utilidades ----------
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));

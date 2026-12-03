@@ -21,7 +21,14 @@ Todo el procesamiento ocurre en el teléfono: no hay cuenta, servidor ni subida 
 - Se recorta una franja fina de la orilla para que no se cuele el fondo.
 - v2.2.1: las sombras del teléfono o la mano (orilla difusa) se quitan; los grises impresos (orilla marcada) se conservan.
 - v2.2.2: las sombras que entran desde la orilla (dedos, mano) se quitan aunque tengan franjas marcadas; la franja de fondo (mesa) que se cuela en la orilla del recorte se blanquea.
-- Banco de prueba: `npm run dev` y abrir `/test/filtros.html`.
+- Banco de prueba: `npm run dev` y abrir `/test/filtros.html` (filtros) o `/test/deteccion.html` (esquinas).
+
+## Captura (v2.3)
+- **AUTO** (activado de inicio): cuando la hoja se queda quieta ~1 s la foto se toma sola. Para la siguiente,
+  cambia de hoja (o quítala de la cámara un momento); la misma hoja no se repite. Con el botón se puede tomar a mano.
+- La orilla de la hoja se afina en la foto tomada (imagen de 1600 px, ~48 puntos por lado y recta ajustada):
+  el recorte queda justo en el papel y no se cuela la mesa.
+- Detección en vivo más rápida (la búsqueda de orillas tenues va a media resolución).
 
 ## Comandos
 ```

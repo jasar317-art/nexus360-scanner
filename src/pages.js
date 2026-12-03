@@ -10,6 +10,9 @@ export const prefs = {
   set paper(v) { localStorage.setItem('n360.paper', v); },
   get fast() { return localStorage.getItem('n360.fast') === '1'; },
   set fast(v) { localStorage.setItem('n360.fast', v ? '1' : '0'); },
+  // Captura automática: la foto se toma sola cuando la hoja está quieta (activada de inicio).
+  get auto() { return localStorage.getItem('n360.auto') !== '0'; },
+  set auto(v) { localStorage.setItem('n360.auto', v ? '1' : '0'); },
 };
 
 // Renderiza la página con su recorte, giro y filtro y guarda el resultado.

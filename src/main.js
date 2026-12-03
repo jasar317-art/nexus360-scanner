@@ -7,7 +7,7 @@ import * as ocr from './ocr.js';
 import { registerSW } from 'virtual:pwa-register';
 
 const app = document.getElementById('app');
-const VERSION = '2.2.2';
+const VERSION = '2.3.0';
 
 // ---------- utilidades ----------
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -456,10 +456,12 @@ async function Camera(state) {
         <button class="mode-btn" id="mode" aria-label="Cambiar modo de escaneo"></button>
         <span class="cam-tools">
           <button class="icon-btn hidden" id="torch" aria-label="Linterna">${icon.flash}</button>
+          <button class="hd-btn auto-btn" id="auto" aria-label="Captura automática">AUTO</button>
           <button class="hd-btn" id="hd" aria-label="Foto en máxima calidad con la cámara del teléfono">HD</button>
         </span>
       </header>
       <div class="cam-res hidden"></div>
+      <div class="cam-auto hidden"></div>
       <footer class="cam-bottom">
         <button class="cam-side" id="gallery" aria-label="Fotos de la galería">${icon.image}</button>
         <button class="shutter" id="shot" aria-label="Tomar foto"><span></span></button>
@@ -468,6 +470,10 @@ async function Camera(state) {
     </div>`;
   const video = $('video'), overlay = $('.cam-overlay'), msg = $('.cam-msg');
   let stream = null, timer = null, track = null, torchOn = false, paused = false, lastQ = null, shooting = false;
+  // Captura automática: la hoja debe quedarse quieta unos cuadros; después de tomarla hay que
+  // cambiar de hoja (o moverla) para que se tome la siguiente, así no se repite la misma página.
+  let rawQ = null, steady = 0, missed = 0, armed = true, takenQ = null;
+  const STEADY_NEEDED = 4;
 
   const nextVideoFrame = () => new Promise(r => {
     if (video.requestVideoFrameCallback) video.requestVideoFrameCallback(() => r());
@@ -502,12 +508,12 @@ async function Camera(state) {
   };
 
   const stop = () => {
-    clearInterval(timer); timer = null;
+    clearTimeout(timer); timer = null;
     stream?.getTracks().forEach(t => t.stop()); stream = null;
   };
   cleanup = stop;
 
-  const drawQuad = q => {
+  const drawQuad = (q, progress = 0) => {
     const r = overlay.getBoundingClientRect();
     const dpr = devicePixelRatio || 1;
     if (overlay.width !== Math.round(r.width * dpr)) { overlay.width = Math.round(r.width * dpr); overlay.height = Math.round(r.height * dpr); }
@@ -520,16 +526,55 @@ async function Camera(state) {
     g.beginPath();
     q.forEach((p, i) => (i ? g.lineTo : g.moveTo).call(g, ox + p[0] * s, oy + p[1] * s));
     g.closePath();
-    g.fillStyle = 'rgba(61,219,195,.18)'; g.fill();
-    g.lineWidth = 3; g.strokeStyle = '#3DDBC3'; g.stroke();
+    // Mientras la hoja se queda quieta el relleno se hace más intenso (captura automática).
+    g.fillStyle = `rgba(61,219,195,${(0.18 + 0.32 * progress).toFixed(2)})`; g.fill();
+    g.lineWidth = 3 + 2 * progress; g.strokeStyle = '#3DDBC3'; g.stroke();
+  };
+
+  const autoMsg = text => {
+    const el = $('.cam-auto');
+    if (!el) return;
+    el.textContent = text || '';
+    el.classList.toggle('hidden', !text || !P.prefs.auto);
+  };
+  const quadMove = (a, b) => {
+    const big = Math.max(video.videoWidth, video.videoHeight) || 1;
+    return Math.max(...a.map((p, i) => Math.hypot(p[0] - b[i][0], p[1] - b[i][1]))) / big;
   };
 
   const loop = () => {
-    if (paused || !video.videoWidth || video.readyState < 2) return;
-    const q = detectQuad(video, video.videoWidth, video.videoHeight);
+    if (paused || shooting || !video.videoWidth || video.readyState < 2) return;
+    // En vivo no se afina la orilla (va más rápido); se afina en la foto tomada.
+    const q = detectQuad(video, video.videoWidth, video.videoHeight, false);
     if (q && lastQ) lastQ = q.map((p, i) => [lastQ[i][0] * 0.5 + p[0] * 0.5, lastQ[i][1] * 0.5 + p[1] * 0.5]);
     else lastQ = q;
-    drawQuad(lastQ);
+    if (!q) {
+      steady = 0; rawQ = null;
+      if (++missed >= 2) armed = true; // se quitó la hoja: la siguiente se toma sola
+      drawQuad(null);
+      autoMsg('Buscando la hoja…');
+      return;
+    }
+    missed = 0;
+    steady = rawQ && quadMove(q, rawQ) < 0.012 ? steady + 1 : 0;
+    rawQ = q;
+    if (!armed && takenQ && quadMove(q, takenQ) > 0.06) armed = true; // se movió o cambió la hoja
+    if (!P.prefs.auto) { drawQuad(lastQ); return; }
+    if (!armed) { drawQuad(lastQ); autoMsg('Lista · cambia de hoja'); return; }
+    drawQuad(lastQ, Math.min(1, steady / STEADY_NEEDED));
+    autoMsg(steady ? 'No te muevas…' : 'Sostén el teléfono quieto');
+    if (steady >= STEADY_NEEDED) {
+      armed = false; takenQ = q; steady = 0;
+      navigator.vibrate?.(30);
+      shoot();
+    }
+  };
+  // Detección continua: la siguiente vuelta empieza poco después de terminar la anterior.
+  const tick = () => {
+    if (!stream) return;
+    const t = performance.now();
+    try { loop(); } catch (e) { console.warn(e); }
+    timer = setTimeout(tick, Math.max(40, 180 - (performance.now() - t)));
   };
 
   const updateCount = async () => {
@@ -559,6 +604,8 @@ async function Camera(state) {
       await updateCount();
       toast(`Página ${startCount + added} lista`, 1400);
     }
+    // La hoja que sigue frente a la cámara ya se tomó: la captura automática espera otra.
+    armed = false; takenQ = rawQ; steady = 0;
     paused = false;
   }
 
@@ -582,7 +629,12 @@ async function Camera(state) {
     });
     await updateCount();
   };
-  $('#shot').onclick = async () => {
+  $('#shot').onclick = () => {
+    // Disparo manual: la hoja que está en la cámara ya no se vuelve a tomar sola.
+    armed = false; takenQ = rawQ;
+    shoot();
+  };
+  async function shoot() {
     if (!stream || !video.videoWidth || shooting) return;
     shooting = true;
     try {
@@ -600,7 +652,18 @@ async function Camera(state) {
       // teléfono se mueve, así que se revisan varios cuadros seguidos y se queda el más nítido.
       paused = true;
       await handleCanvas(scaleCanvas(await sharpestFrame(6), 3600));
-    } finally { shooting = false; }
+    } finally { shooting = false; steady = 0; }
+  }
+  const showAuto = () => {
+    $('#auto').classList.toggle('on', P.prefs.auto);
+    if (!P.prefs.auto) autoMsg('');
+  };
+  showAuto();
+  $('#auto').onclick = () => {
+    P.prefs.auto = !P.prefs.auto;
+    armed = true; steady = 0;
+    showAuto();
+    toast(P.prefs.auto ? 'Captura automática: la foto se toma sola cuando la hoja está quieta' : 'Captura automática apagada: toma la foto con el botón', 2400);
   };
   const showMode = () => {
     $('#mode').innerHTML = P.prefs.fast ? '<b>Rápido</b><small>sin revisar esquinas</small>' : '<b>Revisar</b><small>ajustas cada foto</small>';
@@ -639,7 +702,9 @@ async function Camera(state) {
     await video.play().catch(() => {});
     track = stream.getVideoTracks()[0];
     try { if (track.getCapabilities?.().torch) $('#torch').classList.remove('hidden'); } catch { /* sin linterna */ }
-    timer = setInterval(loop, 280);
+    // Enfoque continuo donde el navegador lo permite (Android).
+    try { if (track.getCapabilities?.().focusMode?.includes('continuous')) await track.applyConstraints({ advanced: [{ focusMode: 'continuous' }] }); } catch { /* sin control de enfoque */ }
+    tick();
     // Resolución real que entrega la cámara (en algunos iPhone es menor que la de la app de Cámara).
     const showRes = () => {
       const w = video.videoWidth, h = video.videoHeight;

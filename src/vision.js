@@ -143,9 +143,114 @@ const detectCanvas = makeCanvas(1, 1);
 // de la imagen original, o null si no encuentra una hoja clara.
 // 1) Busca las orillas rectas de la hoja (funciona en fondos claros y con cuadernos).
 // 2) Si no encuentra orillas claras, usa el método por brillo (hoja clara sobre fondo oscuro).
-export function detectQuad(source, srcW, srcH) {
+// 3) Afina cada orilla en una imagen más grande para que el recorte quede justo en la hoja.
+//    En la vista en vivo se pasa refine = false (va rápido; se afina al tomar la foto).
+export function detectQuad(source, srcW, srcH, refine = true) {
   const W = srcW || source.width, H = srcH || source.height;
-  return detectByLines(source, W, H) || detectByBrightness(source, W, H);
+  const q = detectByLines(source, W, H) || detectByBrightness(source, W, H);
+  return q && refine ? refineQuad(source, W, H, q) : q;
+}
+
+const refineCanvas = makeCanvas(1, 1);
+
+// La detección trabaja en una imagen de 480 px: en una foto de 4000 px cada punto vale ~8 px
+// y el ángulo va de 1 en 1 grado, así que la orilla puede quedar corrida y se cuela la mesa.
+// Aquí, en una imagen de hasta 1600 px, se busca en ~48 puntos de cada lado el cambio de tono
+// más fuerte (papel → fondo) a lo largo de la perpendicular, y se ajusta una recta a esos
+// puntos descartando los que no siguen la recta (un dedo, una sombra, un renglón).
+export function refineQuad(source, W, H, quad) {
+  const s = Math.min(1, 1600 / Math.max(W, H));
+  const w = Math.max(8, Math.round(W * s)), h = Math.max(8, Math.round(H * s));
+  refineCanvas.width = w; refineCanvas.height = h;
+  const g = ctx2d(refineCanvas);
+  g.drawImage(source, 0, 0, w, h);
+  const d = g.getImageData(0, 0, w, h).data;
+  const gray0 = new Float32Array(w * h);
+  for (let i = 0, j = 0; i < gray0.length; i++, j += 4) gray0[i] = d[j] * 0.3 + d[j + 1] * 0.59 + d[j + 2] * 0.11;
+  const gray = boxBlur(gray0, w, h, 1);
+  const at = (x, y) => {
+    if (x < 0 || y < 0 || x > w - 1.001 || y > h - 1.001) return NaN;
+    const x0 = x | 0, y0 = y | 0, fx = x - x0, fy = y - y0, i = y0 * w + x0;
+    return (gray[i] * (1 - fx) + gray[i + 1] * fx) * (1 - fy) + (gray[i + w] * (1 - fx) + gray[i + w + 1] * fx) * fy;
+  };
+  const q = quad.map(p => [p[0] * s, p[1] * s]);
+  const cx = q.reduce((a, p) => a + p[0], 0) / 4, cy = q.reduce((a, p) => a + p[1], 0) / 4;
+  const R = Math.max(8, Math.round(0.018 * Math.max(w, h)));
+  const lines = [];
+  for (let k = 0; k < 4; k++) {
+    const A = q[k], B = q[(k + 1) % 4];
+    const len = Math.hypot(B[0] - A[0], B[1] - A[1]);
+    const dx = (B[0] - A[0]) / len, dy = (B[1] - A[1]) / len;
+    let nx = -dy, ny = dx; // normal hacia afuera de la hoja
+    if (nx * ((A[0] + B[0]) / 2 - cx) + ny * ((A[1] + B[1]) / 2 - cy) < 0) { nx = -nx; ny = -ny; }
+    const pts = { 1: [], [-1]: [] }, strength = { 1: 0, [-1]: 0 };
+    for (let t = 0.06; t <= 0.94; t += 0.88 / 47) {
+      const px = A[0] + (B[0] - A[0]) * t, py = A[1] + (B[1] - A[1]) * t;
+      // Perfil a lo largo de la normal: escalón medido entre 2 px adentro y 2 px afuera.
+      const prof = [];
+      for (let o = -R - 2; o <= R + 2; o++) prof.push(at(px + nx * o, py + ny * o));
+      for (const sign of [1, -1]) {
+        let bo = 0, bv = 0;
+        for (let o = -R; o <= R; o++) {
+          const i = o + R + 2;
+          const v = (prof[i - 2] - prof[i + 2]) * sign; // sign 1: papel más claro que el fondo
+          if (v > bv) { bv = v; bo = o; }
+        }
+        if (bv >= 8) {
+          // Afinado a fracción de punto con una parábola sobre los vecinos.
+          const i = bo + R + 2;
+          const v0 = (prof[i - 3] - prof[i + 1]) * sign, v2 = (prof[i - 1] - prof[i + 3]) * sign;
+          const den = v0 - 2 * bv + v2;
+          const off = den < 0 && Number.isFinite(v0 + v2) ? Math.max(-0.5, Math.min(0.5, 0.5 * (v0 - v2) / den)) : 0;
+          pts[sign].push([px + nx * (bo + off), py + ny * (bo + off)]);
+          strength[sign] += bv;
+        }
+      }
+    }
+    const sign = strength[1] >= strength[-1] ? 1 : -1;
+    lines.push(fitLine(pts[sign], [A, B], R));
+  }
+  const out = [];
+  for (let k = 0; k < 4; k++) {
+    const L1 = lines[(k + 3) % 4], L2 = lines[k];
+    const p = L1 && L2 ? meetLines(L1, L2) : null;
+    // Si no hay recta afinada o la esquina se fue lejos, se queda la esquina original.
+    out.push(p && Math.hypot(p[0] - q[k][0], p[1] - q[k][1]) < 2.5 * R ? p : q[k]);
+  }
+  return out.map(p => [Math.min(W, Math.max(0, p[0] / s)), Math.min(H, Math.max(0, p[1] / s))]);
+}
+
+// Recta por mínimos cuadrados totales, descartando los puntos que se alejan (2 pasadas).
+// Pide puntos en al menos el 40 % del lado; si no, la orilla no es confiable.
+function fitLine(pts, [A, B], R) {
+  if (pts.length < 19) return null;
+  let use = pts;
+  let line = null;
+  for (let it = 0; it < 3; it++) {
+    if (use.length < 12) return null;
+    let mx = 0, my = 0;
+    for (const p of use) { mx += p[0]; my += p[1]; }
+    mx /= use.length; my /= use.length;
+    let sxx = 0, sxy = 0, syy = 0;
+    for (const p of use) { const x = p[0] - mx, y = p[1] - my; sxx += x * x; sxy += x * y; syy += y * y; }
+    const th = 0.5 * Math.atan2(2 * sxy, sxx - syy); // dirección de la recta
+    const nx = -Math.sin(th), ny = Math.cos(th);
+    line = { nx, ny, c: nx * mx + ny * my };
+    const res = pts.map(p => Math.abs(p[0] * nx + p[1] * ny - line.c));
+    const sorted = [...res].sort((a, b) => a - b);
+    const tol = Math.max(1.2, 2.5 * sorted[Math.floor(sorted.length / 2)]);
+    use = pts.filter((_, i) => res[i] <= tol);
+  }
+  if (use.length < 0.4 * 48) return null;
+  // La recta nueva debe seguir cerca de la original (misma orilla, no un renglón de adentro).
+  for (const P of [A, B]) if (Math.abs(P[0] * line.nx + P[1] * line.ny - line.c) > 2 * R) return null;
+  return line;
+}
+
+function meetLines(a, b) {
+  const det = a.nx * b.ny - a.ny * b.nx;
+  if (Math.abs(det) < 1e-6) return null;
+  return [(a.c * b.ny - b.c * a.ny) / det, (a.nx * b.c - b.nx * a.c) / det];
 }
 
 function grayOf(source, W, H, maxSide) {
@@ -284,34 +389,43 @@ function detectByLines(source, W, H) {
 
   // Orillas tenues (hoja blanca sobre tela o mesa blanca): búsqueda fina por un cambio de
   // tono pequeño pero constante a lo largo de la línea, siempre en el mismo sentido.
+  // Se hace a media resolución y cada 2 grados (era lo más lento de la detección en vivo);
+  // la posición exacta la da después refineQuad.
+  const w2 = w >> 1, h2 = h >> 1;
+  const half = new Float32Array(w2 * h2);
+  for (let y = 0; y < h2; y++) for (let x = 0; x < w2; x++) {
+    const i = 2 * y * w + 2 * x;
+    half[y * w2 + x] = (blur[i] + blur[i + 1] + blur[i + w] + blur[i + w + 1]) / 4;
+  }
+  const diag2 = Math.ceil(Math.hypot(w2, h2)), R2 = 2 * diag2 + 1;
   const weakScan = (angles, out) => {
     const found = [];
     for (const t of angles) {
       const ct = cos[t], st = sin[t];
-      const prof = new Float32Array(R), sgn = new Int8Array(R);
+      const prof = new Float32Array(R2), sgn = new Int8Array(R2);
       // Solo las posiciones y tramos de línea que caen dentro de la foto.
-      const rs = [0, w * ct, h * st, w * ct + h * st];
-      const r0 = Math.max(-diag, Math.floor(Math.min(...rs))), r1 = Math.min(diag, Math.ceil(Math.max(...rs)));
-      const us = [0, -w * st, h * ct, -w * st + h * ct];
-      const u0 = Math.max(-diag, Math.floor(Math.min(...us))), u1 = Math.min(diag, Math.ceil(Math.max(...us)));
+      const rs = [0, w2 * ct, h2 * st, w2 * ct + h2 * st];
+      const r0 = Math.max(-diag2, Math.floor(Math.min(...rs))), r1 = Math.min(diag2, Math.ceil(Math.max(...rs)));
+      const us = [0, -w2 * st, h2 * ct, -w2 * st + h2 * ct];
+      const u0 = Math.max(-diag2, Math.floor(Math.min(...us))), u1 = Math.min(diag2, Math.ceil(Math.max(...us)));
       for (let r = r0; r <= r1; r++) {
         let pos = 0, neg = 0;
-        for (let u = u0; u <= u1; u += 4) {
+        for (let u = u0; u <= u1; u += 2) {
           const x = r * ct - u * st, y = r * st + u * ct;
-          const x1 = Math.round(x + 4 * ct), y1 = Math.round(y + 4 * st), x2 = Math.round(x - 4 * ct), y2 = Math.round(y - 4 * st);
-          if (x1 < 0 || x2 < 0 || y1 < 0 || y2 < 0 || x1 >= w || x2 >= w || y1 >= h || y2 >= h) continue;
-          const dv = blur[y1 * w + x1] - blur[y2 * w + x2];
+          const x1 = Math.round(x + 2 * ct), y1 = Math.round(y + 2 * st), x2 = Math.round(x - 2 * ct), y2 = Math.round(y - 2 * st);
+          if (x1 < 0 || x2 < 0 || y1 < 0 || y2 < 0 || x1 >= w2 || x2 >= w2 || y1 >= h2 || y2 >= h2) continue;
+          const dv = half[y1 * w2 + x1] - half[y2 * w2 + x2];
           if (dv >= 3) pos++; else if (dv <= -3) neg++;
         }
-        prof[r + diag] = Math.max(pos, neg) * 4;
-        sgn[r + diag] = pos >= neg ? 1 : -1;
+        prof[r + diag2] = Math.max(pos, neg) * 4;
+        sgn[r + diag2] = pos >= neg ? 1 : -1;
       }
-      for (let i = 6; i < R - 6; i++) {
+      for (let i = 3; i < R2 - 3; i++) {
         const v = prof[i];
         if (v < minStep) continue;
         let isMax = true;
-        for (let k = -6; k <= 6; k++) if (k && prof[i + k] > v) { isMax = false; break; }
-        if (isMax) found.push({ t, r: i - diag, step: v, sign: sgn[i], weak: true });
+        for (let k = -3; k <= 3; k++) if (k && prof[i + k] > v) { isMax = false; break; }
+        if (isMax) found.push({ t, r: 2 * (i - diag2) + 1, step: v, sign: sgn[i], weak: true });
       }
     }
     found.sort((a, c) => c.step - a.step);
@@ -322,7 +436,7 @@ function detectByLines(source, W, H) {
       out.push(l); added++;
     }
   };
-  const fam = (from, to) => { const a = []; for (let t = from; t <= to; t++) a.push((t + 180) % 180); return a; };
+  const fam = (from, to) => { const a = []; for (let t = from; t <= to; t += 2) a.push((t + 180) % 180); return a; };
   weakScan(fam(74, 106), hz);
   weakScan(fam(-16, 16), vt);
 

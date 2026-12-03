@@ -46,11 +46,23 @@ function degrade(src, longSide, shadow = false) {
       light *= 1 - 0.42 * k;
       tint[2] = 0.84 - 0.12 * k; tint[1] = 0.86 - 0.05 * k;
     }
+    if (shadow === 'dedos') {
+      // Sombra de los dedos que entra desde la orilla de abajo: franjas verticales.
+      const fy = (y - H * 0.8) / (H * 0.06);
+      const ky = fy > 1 ? 1 : fy < 0 ? 0 : fy;
+      const fx = 0.5 + 0.5 * Math.cos(((x - W * 0.45) / (W * 0.07)) * Math.PI);
+      const inX = Math.abs(x - W * 0.45) < W * 0.25 ? 1 : Math.max(0, 1 - (Math.abs(x - W * 0.45) - W * 0.25) / (W * 0.05));
+      const k = ky * inX * (0.55 + 0.45 * fx);
+      light *= 1 - 0.5 * k;
+      tint[2] = 0.84 - 0.14 * k; tint[1] = 0.86 - 0.06 * k;
+    }
     for (let ch = 0; ch < 3; ch++) {
       // tinta deslavada (el negro de una foto no es negro)
       const v = 40 + d[i + ch] * 0.84;
       d[i + ch] = v * light * tint[ch] + rnd() * 14;
     }
+    if (shadow === 'dedos' && x > W - 6) { d[i] = 120; d[i + 1] = 30; d[i + 2] = 35; } // fondo rojo colado
+
   }
   g.putImageData(img, 0, 0);
   return c;
@@ -77,6 +89,7 @@ async function main() {
   const sources = [];
   try {
     const pdf = await renderPdf('/test/privado/recibo.pdf');
+    sources.push(['Recibo con dedos', degrade(pdf, 1500, 'dedos')]);
     sources.push(['Recibo con sombra', degrade(pdf, 1500, true)]);
     sources.push(['Recibo (simulado 1920)', degrade(pdf, 1500)]);
   } catch (e) { console.warn(e); }

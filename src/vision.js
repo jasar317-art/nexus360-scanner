@@ -752,13 +752,14 @@ function shadowCells(bg, fitL) {
   for (let s = 0; s < n; s++) {
     if (!dark[s] || label[s] >= 0) continue;
     cells.length = 0;
-    let depth = 0, step = 0, edges = 0;
+    let depth = 0, step = 0, edges = 0, border = false;
     label[s] = s; stack.push(s);
     while (stack.length) {
       const p = stack.pop();
       cells.push(p);
       depth += 1 - L[p];
       const x = p % gw, y = (p - x) / gw;
+      if (x === 0 || y === 0 || x === gw - 1 || y === gh - 1) border = true;
       const nb = [x > 0 ? p - 1 : -1, x < gw - 1 ? p + 1 : -1, y > 0 ? p - gw : -1, y < gh - 1 ? p + gw : -1];
       for (const q of nb) {
         if (q < 0) continue;
@@ -768,7 +769,9 @@ function shadowCells(bg, fitL) {
     }
     depth /= cells.length;
     // Orilla difusa: el salto medio en la orilla es menos de la mitad de la profundidad.
-    const soft = !edges || step / edges < 0.5 * depth;
+    // Lo que entra desde la orilla de la hoja (dedos, mano, teléfono) también es sombra,
+    // aunque sus franjas tengan orilla marcada: lo impreso no llega hasta el corte.
+    const soft = border || !edges || step / edges < 0.5 * depth;
     if (soft) for (const p of cells) shadow[p] = 1;
   }
   // La orilla de la sombra (penumbra) también es sombra.
@@ -818,6 +821,35 @@ function sharpen(d, W, H, amount, radius = 1, threshold = 0) {
     if (Math.abs(diff) <= threshold) continue;
     const delta = amount * (diff - Math.sign(diff) * threshold);
     d[j] += delta; d[j + 1] += delta; d[j + 2] += delta; // Uint8ClampedArray recorta solo
+  }
+}
+
+// Busca, desde dentro hacia la orilla, la primera fila o columna (en el 2 % de la orilla)
+// que es oscura en más del 60 % de su largo: eso no es texto sino fondo. De ahí a la orilla, blanco.
+function clearEdgeStrips(d, W, H) {
+  const band = Math.max(3, Math.round(Math.min(W, H) * 0.02));
+  const darkFrac = (x0, y0, dx, dy, len) => {
+    let k = 0;
+    for (let t = 0, x = x0, y = y0; t < len; t++, x += dx, y += dy) {
+      const i = (y * W + x) * 4;
+      if (d[i] * 0.3 + d[i + 1] * 0.59 + d[i + 2] * 0.11 < 170) k++;
+    }
+    return k / len;
+  };
+  const white = (x0, y0, w, h) => {
+    for (let y = y0; y < y0 + h; y++) for (let x = x0; x < x0 + w; x++) {
+      const i = (y * W + x) * 4; d[i] = d[i + 1] = d[i + 2] = 255;
+    }
+  };
+  // [línea k desde la orilla] → dark? ; lados: arriba, abajo, izquierda, derecha
+  const sides = [
+    [k => darkFrac(0, k, 1, 0, W) , k => white(0, 0, W, k + 1)],
+    [k => darkFrac(0, H - 1 - k, 1, 0, W), k => white(0, H - 1 - k, W, k + 1)],
+    [k => darkFrac(k, 0, 0, 1, H), k => white(0, 0, k + 1, H)],
+    [k => darkFrac(W - 1 - k, 0, 0, 1, H), k => white(W - 1 - k, 0, k + 1, H)],
+  ];
+  for (const [frac, clear] of sides) {
+    for (let k = band - 1; k >= 0; k--) if (frac(k) > 0.6) { clear(k); break; }
   }
 }
 
@@ -888,6 +920,8 @@ export function applyFilter(src, filter) {
   sharpen(d, W, H, filter === 'bw' ? 1.2 : filter === 'text' ? 1.0 : 0.9, rad, 3);
   // 3) Blanco y negro: umbral después de enfocar.
   if (filter === 'bw') for (let i = 0; i < d.length; i += 4) { const v = d[i] < 150 ? 0 : 255; d[i] = d[i + 1] = d[i + 2] = v; }
+  // 4) Franja de fondo (mesa, tela) que se coló en la orilla del recorte: se blanquea.
+  clearEdgeStrips(d, W, H);
   og.putImageData(img, 0, 0);
   return out;
 }

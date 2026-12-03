@@ -1,13 +1,13 @@
 import './style.css';
 import * as db from './db.js';
 import { icon } from './icons.js';
-import { FILTERS, blobToCanvas, detectQuad, defaultQuad, fullQuad, makeCanvas, scaleCanvas, orderQuad } from './vision.js';
+import { FILTERS, blobToCanvas, detectQuad, defaultQuad, fullQuad, makeCanvas, scaleCanvas, orderQuad, sharpness } from './vision.js';
 import * as P from './pages.js';
 import * as ocr from './ocr.js';
 import { registerSW } from 'virtual:pwa-register';
 
 const app = document.getElementById('app');
-const VERSION = '2.1.0';
+const VERSION = '2.2.0';
 
 // ---------- utilidades ----------
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -467,7 +467,27 @@ async function Camera(state) {
       </footer>
     </div>`;
   const video = $('video'), overlay = $('.cam-overlay'), msg = $('.cam-msg');
-  let stream = null, timer = null, track = null, torchOn = false, paused = false, lastQ = null;
+  let stream = null, timer = null, track = null, torchOn = false, paused = false, lastQ = null, shooting = false;
+
+  const nextVideoFrame = () => new Promise(r => {
+    if (video.requestVideoFrameCallback) video.requestVideoFrameCallback(() => r());
+    else setTimeout(r, 60);
+  });
+  // Toma `count` cuadros seguidos del video y devuelve una copia del más nítido.
+  const sharpestFrame = async count => {
+    let best = null, bestS = -1;
+    for (let k = 0; k < count; k++) {
+      if (k) await Promise.race([nextVideoFrame(), new Promise(r => setTimeout(r, 120))]);
+      const w = video.videoWidth, h = video.videoHeight;
+      const s = sharpness(video, w, h);
+      if (s > bestS) {
+        bestS = s;
+        if (!best || best.width !== w || best.height !== h) best = makeCanvas(w, h);
+        best.getContext('2d').drawImage(video, 0, 0, w, h);
+      }
+    }
+    return best;
+  };
   let doc = state.docId ? await db.getDoc(state.docId) : null;
   let added = 0;
   const startCount = doc ? doc.pageIds.length : 0;
@@ -563,20 +583,24 @@ async function Camera(state) {
     await updateCount();
   };
   $('#shot').onclick = async () => {
-    if (!stream || !video.videoWidth) return;
-    const c = makeCanvas(video.videoWidth, video.videoHeight);
-    c.getContext('2d').drawImage(video, 0, 0);
-    document.querySelector('.camera').classList.add('flash');
-    setTimeout(() => document.querySelector('.camera')?.classList.remove('flash'), 180);
-    // En Android se toma la foto con toda la resolución del sensor; si no, se usa el cuadro del video.
-    if (track && 'ImageCapture' in window) {
-      try {
-        const blob = await new window.ImageCapture(track).takePhoto();
-        await handleCanvas(await blobToCanvas(blob, 3600));
-        return;
-      } catch { /* se usa el cuadro del video */ }
-    }
-    await handleCanvas(scaleCanvas(c, 3600));
+    if (!stream || !video.videoWidth || shooting) return;
+    shooting = true;
+    try {
+      document.querySelector('.camera').classList.add('flash');
+      setTimeout(() => document.querySelector('.camera')?.classList.remove('flash'), 180);
+      // En Android se toma la foto con toda la resolución del sensor.
+      if (track && 'ImageCapture' in window) {
+        try {
+          const blob = await new window.ImageCapture(track).takePhoto();
+          await handleCanvas(await blobToCanvas(blob, 3600));
+          return;
+        } catch { /* se usa el cuadro del video */ }
+      }
+      // iPhone (Safari no tiene ImageCapture): se usa el cuadro del video. Al tocar el botón el
+      // teléfono se mueve, así que se revisan varios cuadros seguidos y se queda el más nítido.
+      paused = true;
+      await handleCanvas(scaleCanvas(await sharpestFrame(6), 3600));
+    } finally { shooting = false; }
   };
   const showMode = () => {
     $('#mode').innerHTML = P.prefs.fast ? '<b>Rápido</b><small>sin revisar esquinas</small>' : '<b>Revisar</b><small>ajustas cada foto</small>';

@@ -3,3 +3,5 @@ dist/
 public/ocr/
 *.log
 test/fotos/
+test/privado/
+test/vision-old.js

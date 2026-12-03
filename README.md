@@ -12,6 +12,15 @@ Todo el procesamiento ocurre en el teléfono: no hay cuenta, servidor ni subida 
 - OCR en español (Tesseract) por página o del documento completo; copiar o compartir el texto. El texto leído sirve para buscar en la biblioteca.
 - Biblioteca con nombre, fecha y búsqueda (IndexedDB). Funciona sin internet.
 
+## Calidad del escaneo (v2.2)
+- Filtro **Mejorado**: separa la luz (sombras, tono rosado o amarillo de la lámpara) de lo impreso con una
+  superficie suave ajustada al papel; el papel queda blanco, la tinta casi negra y se conservan recuadros grises,
+  sellos y firmas de color.
+- Páginas de baja resolución (cuadro de video en iPhone) se amplían a 2200 px con interpolación bicúbica antes de limpiar.
+- En iPhone el botón de disparo revisa 6 cuadros seguidos y se queda con el más nítido; para letra muy chica, **HD** usa la cámara del sistema.
+- Se recorta una franja fina de la orilla para que no se cuele el fondo.
+- Banco de prueba: `npm run dev` y abrir `/test/filtros.html`.
+
 ## Comandos
 ```
 npm install

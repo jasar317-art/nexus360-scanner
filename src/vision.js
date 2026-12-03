@@ -499,19 +499,37 @@ function homography(from, to) {
 
 const dist = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
 
-export function warp(src, quad, maxOut = 3300) {
+// Pesos de Catmull-Rom (interpolación bicúbica) para los 4 vecinos de un punto a distancia t.
+function cubicW(t, w) {
+  const t2 = t * t, t3 = t2 * t;
+  w[0] = -0.5 * t3 + t2 - 0.5 * t;
+  w[1] = 1.5 * t3 - 2.5 * t2 + 1;
+  w[2] = -1.5 * t3 + 2 * t2 + 0.5 * t;
+  w[3] = 0.5 * t3 - 0.5 * t2;
+}
+
+// Endereza la hoja. Las páginas que salen chicas (foto de baja resolución, cuadro de video)
+// se amplían hasta minOut con interpolación bicúbica: letras más lisas y legibles en el PDF.
+// Si el recorte no es la foto completa, se quita una franja muy fina de la orilla para que
+// no se cuele el fondo (mesa, tela) por un recorte de un par de pixeles.
+export function warp(src, quad, maxOut = 3300, minOut = 2200) {
   const [tl, tr, br, bl] = quad;
   let ow = Math.max(dist(tl, tr), dist(bl, br));
   let oh = Math.max(dist(tl, bl), dist(tr, br));
-  const s = Math.min(1, maxOut / Math.max(ow, oh));
+  const nat = Math.max(ow, oh);
+  const s = Math.min(maxOut / nat, Math.max(1, Math.min(2, minOut / nat)));
   ow = Math.max(1, Math.round(ow * s)); oh = Math.max(1, Math.round(oh * s));
-  const H = homography([[0, 0], [ow, 0], [ow, oh], [0, oh]], quad);
   const sw = src.width, sh = src.height;
+  const isFull = quad.every((p, i) => dist(p, fullQuad(sw, sh)[i]) < 2);
+  const m = isFull ? 0 : 0.004 * Math.max(ow, oh);
+  const H = homography([[-m, -m], [ow + m, -m], [ow + m, oh + m], [-m, oh + m]], quad);
   const sd = ctx2d(src).getImageData(0, 0, sw, sh).data;
   const out = makeCanvas(ow, oh);
   const og = ctx2d(out);
   const img = og.createImageData(ow, oh);
   const od = img.data;
+  const bicubic = s > 1.05;
+  const wx = new Float32Array(4), wy = new Float32Array(4);
   for (let y = 0; y < oh; y++) {
     for (let x = 0; x < ow; x++) {
       const X = x + 0.5, Y = y + 0.5;
@@ -520,20 +538,56 @@ export function warp(src, quad, maxOut = 3300) {
       let v = (H[3] * X + H[4] * Y + H[5]) / den - 0.5;
       if (u < 0) u = 0; else if (u > sw - 1) u = sw - 1;
       if (v < 0) v = 0; else if (v > sh - 1) v = sh - 1;
-      const x0 = u | 0, y0 = v | 0, x1 = Math.min(x0 + 1, sw - 1), y1 = Math.min(y0 + 1, sh - 1);
+      const x0 = u | 0, y0 = v | 0;
       const fx = u - x0, fy = v - y0;
-      const i00 = (y0 * sw + x0) * 4, i10 = (y0 * sw + x1) * 4, i01 = (y1 * sw + x0) * 4, i11 = (y1 * sw + x1) * 4;
       const o = (y * ow + x) * 4;
-      for (let c = 0; c < 3; c++) {
-        const top = sd[i00 + c] + (sd[i10 + c] - sd[i00 + c]) * fx;
-        const bot = sd[i01 + c] + (sd[i11 + c] - sd[i01 + c]) * fx;
-        od[o + c] = top + (bot - top) * fy;
+      if (bicubic) {
+        cubicW(fx, wx); cubicW(fy, wy);
+        let r = 0, g = 0, b = 0;
+        for (let j = 0; j < 4; j++) {
+          const yy = Math.min(sh - 1, Math.max(0, y0 - 1 + j)) * sw;
+          for (let k = 0; k < 4; k++) {
+            const i = (yy + Math.min(sw - 1, Math.max(0, x0 - 1 + k))) * 4, w = wx[k] * wy[j];
+            r += sd[i] * w; g += sd[i + 1] * w; b += sd[i + 2] * w;
+          }
+        }
+        od[o] = r; od[o + 1] = g; od[o + 2] = b; // Uint8ClampedArray recorta solo
+      } else {
+        const x1 = Math.min(x0 + 1, sw - 1), y1 = Math.min(y0 + 1, sh - 1);
+        const i00 = (y0 * sw + x0) * 4, i10 = (y0 * sw + x1) * 4, i01 = (y1 * sw + x0) * 4, i11 = (y1 * sw + x1) * 4;
+        for (let c = 0; c < 3; c++) {
+          const top = sd[i00 + c] + (sd[i10 + c] - sd[i00 + c]) * fx;
+          const bot = sd[i01 + c] + (sd[i11 + c] - sd[i01 + c]) * fx;
+          od[o + c] = top + (bot - top) * fy;
+        }
       }
       od[o + 3] = 255;
     }
   }
   og.putImageData(img, 0, 0);
   return out;
+}
+
+// Nitidez de una imagen (varianza del laplaciano en el centro): sirve para elegir,
+// entre varios cuadros del video, el que no salió movido.
+export function sharpness(source, W, H) {
+  const side = 420;
+  const k = side / Math.max(W, H);
+  const w = Math.max(8, Math.round(W * k)), h = Math.max(8, Math.round(H * k));
+  detectCanvas.width = w; detectCanvas.height = h;
+  const g = ctx2d(detectCanvas);
+  // Recorte central al doble de detalle: ahí está el texto.
+  g.drawImage(source, W * 0.25, H * 0.25, W * 0.5, H * 0.5, 0, 0, w, h);
+  const d = g.getImageData(0, 0, w, h).data;
+  const L = new Float32Array(w * h);
+  for (let i = 0, j = 0; i < L.length; i++, j += 4) L[i] = d[j] * 0.3 + d[j + 1] * 0.59 + d[j + 2] * 0.11;
+  let s = 0, s2 = 0, n = 0;
+  for (let y = 1; y < h - 1; y++) for (let x = 1; x < w - 1; x++) {
+    const i = y * w + x;
+    const lap = 4 * L[i] - L[i - 1] - L[i + 1] - L[i - w] - L[i + w];
+    s += lap; s2 += lap * lap; n++;
+  }
+  return n ? s2 / n - (s / n) ** 2 : 0;
 }
 
 export function rotateCanvas(src, quarterTurns) {
@@ -604,33 +658,118 @@ function backgroundGrid(d, W, H) {
     return out;
   };
   for (let c = 0; c < 3; c++) grid[c] = smooth(dilate(grid[c], 2), 2);
-  return { grid, gw, gh, b };
+  return { grid, gw, gh, b, smooth };
 }
 
-// Enfoque (máscara de enfoque sobre la luminosidad): letras más definidas.
-function sharpen(d, W, H, amount) {
+// Superficie suave (polinomio cúbico) ajustada a las celdas marcadas: la luz sobre el papel.
+function fitSurface(vals, mask, gw, gh) {
+  const feats = (x, y) => {
+    const u = (2 * x) / Math.max(1, gw - 1) - 1, v = (2 * y) / Math.max(1, gh - 1) - 1;
+    return [1, u, v, u * u, u * v, v * v, u * u * u, u * u * v, u * v * v, v * v * v];
+  };
+  const K = 10;
+  const A = Array.from({ length: K }, () => new Array(K).fill(0)), r = new Array(K).fill(0);
+  let used = 0;
+  for (let y = 0; y < gh; y++) for (let x = 0; x < gw; x++) {
+    const i = y * gw + x;
+    if (!mask[i]) continue;
+    const f = feats(x, y);
+    for (let a = 0; a < K; a++) { r[a] += f[a] * vals[i]; for (let c = 0; c < K; c++) A[a][c] += f[a] * f[c]; }
+    used++;
+  }
+  if (used < 30) return null;
+  for (let a = 0; a < K; a++) A[a][a] += 1e-6 * used; // estabilidad
+  const coef = solve(A, r);
+  const out = new Float32Array(gw * gh);
+  for (let y = 0; y < gh; y++) for (let x = 0; x < gw; x++) {
+    const f = feats(x, y);
+    let s = 0;
+    for (let a = 0; a < K; a++) s += coef[a] * f[a];
+    out[y * gw + x] = s;
+  }
+  return out;
+}
+
+// Para los filtros suaves: separa la luz (sombras, tono de la lámpara) de lo impreso.
+// La luz cambia poco a poco y se ajusta con una superficie suave sobre el papel; lo que queda
+// más oscuro que esa superficie es contenido impreso (recuadros grises, fotos) y se conserva.
+function protectPrinted(bg) {
+  const { grid, gw, gh, smooth } = bg;
+  const n = gw * gh;
+  const L = new Float32Array(n);
+  for (let i = 0; i < n; i++) L[i] = grid[0][i] * 0.3 + grid[1][i] * 0.59 + grid[2][i] * 0.11;
+  // Se parte de las celdas más claras (papel seguro, aunque un recuadro gris cubra casi toda
+  // la hoja) y se van sumando las que siguen la misma luz suave (papel en sombra).
+  const sorted = Array.from(L).sort((a, c) => a - c);
+  const top = sorted[Math.floor(n * 0.95)];
+  let mask = new Uint8Array(n), fitL = null;
+  for (let i = 0; i < n; i++) mask[i] = L[i] >= top * 0.9 ? 1 : 0;
+  for (let it = 0; it < 6; it++) {
+    const f = fitSurface(L, mask, gw, gh);
+    if (!f) break;
+    // La superficie no puede inventar papel más claro que el más claro visto (extrapolación).
+    for (let i = 0; i < n; i++) f[i] = Math.min(f[i], top * 1.04);
+    fitL = f;
+    const next = new Uint8Array(n);
+    for (let i = 0; i < n; i++) next[i] = L[i] >= fitL[i] * 0.95 ? 1 : 0;
+    mask = next;
+  }
+  if (!fitL) return;
+  const fits = grid.map(G => fitSurface(G, mask, gw, gh));
+  if (fits.some(f => !f)) return;
+  for (let c = 0; c < 3; c++) {
+    const G = grid[c], F = fits[c];
+    let gmax = 0;
+    for (let i = 0; i < n; i++) if (G[i] > gmax) gmax = G[i];
+    // El fondo nunca baja de la luz ajustada (con 4 % de holgura para sombras locales):
+    // así lo impreso, y lo que rodea a un dibujo blanco dentro de un recuadro, no se blanquea.
+    for (let i = 0; i < n; i++) G[i] = Math.max(G[i], Math.min(F[i], gmax * 1.04) * 0.96);
+    grid[c] = smooth(G, 1);
+  }
+}
+
+// Máscara de enfoque sobre la luminosidad: letras más definidas.
+// El radio crece con el tamaño de la página; los cambios muy pequeños (ruido) no se enfocan.
+function sharpen(d, W, H, amount, radius = 1, threshold = 0) {
   const n = W * H;
   const L = new Float32Array(n);
   for (let i = 0, j = 0; i < n; i++, j += 4) L[i] = d[j] * 0.3 + d[j + 1] * 0.59 + d[j + 2] * 0.11;
-  const t = new Float32Array(n), B = new Float32Array(n);
-  for (let y = 0; y < H; y++) {
-    const o = y * W;
-    for (let x = 0; x < W; x++) {
-      const a = L[o + (x > 0 ? x - 1 : x)], c = L[o + (x < W - 1 ? x + 1 : x)];
-      t[o + x] = (a + L[o + x] + c) / 3;
+  let B = L;
+  // Dos pasadas de caja ≈ desenfoque gaussiano.
+  for (let pass = 0; pass < 2; pass++) {
+    const t = new Float32Array(n), o2 = new Float32Array(n), r = radius, k = 2 * r + 1;
+    for (let y = 0; y < H; y++) {
+      const o = y * W;
+      let s = 0;
+      for (let x = -r - 1; x < r; x++) s += B[o + Math.min(W - 1, Math.max(0, x))];
+      for (let x = 0; x < W; x++) {
+        s += B[o + Math.min(W - 1, x + r)] - B[o + Math.max(0, x - r - 1)];
+        t[o + x] = s / k;
+      }
     }
-  }
-  for (let y = 0; y < H; y++) {
-    const up = (y > 0 ? y - 1 : y) * W, dn = (y < H - 1 ? y + 1 : y) * W, o = y * W;
-    for (let x = 0; x < W; x++) B[o + x] = (t[up + x] + t[o + x] + t[dn + x]) / 3;
+    for (let x = 0; x < W; x++) {
+      let s = 0;
+      for (let y = -r - 1; y < r; y++) s += t[Math.min(H - 1, Math.max(0, y)) * W + x];
+      for (let y = 0; y < H; y++) {
+        s += t[Math.min(H - 1, y + r) * W + x] - t[Math.max(0, y - r - 1) * W + x];
+        o2[y * W + x] = s / k;
+      }
+    }
+    B = o2;
   }
   for (let i = 0, j = 0; i < n; i++, j += 4) {
-    const delta = amount * (L[i] - B[i]);
+    const diff = L[i] - B[i];
+    if (Math.abs(diff) <= threshold) continue;
+    const delta = amount * (diff - Math.sign(diff) * threshold);
     d[j] += delta; d[j + 1] += delta; d[j + 2] += delta; // Uint8ClampedArray recorta solo
   }
 }
 
 const clamp01 = v => (v < 0 ? 0 : v > 1 ? 1 : v);
+
+// Curva de los filtros suaves: el papel (≥ 92 % del blanco) queda blanco, la tinta de una foto
+// (que nunca es negra: 30–55 % del papel) baja a casi negro, los grises claros se conservan.
+const tone = l => Math.pow(clamp01((l - 0.08) / 0.84), 1.45);
 
 export function applyFilter(src, filter) {
   if (!filter || filter === 'original') return src;
@@ -642,18 +781,12 @@ export function applyFilter(src, filter) {
   const d = img.data;
 
   // 1) Quitar sombras e iluminación dispareja: cada pixel se divide entre el color del papel en esa zona.
-  const { grid, gw, gh, b } = backgroundGrid(d, W, H);
-  // Mejorado y Grises son suaves: quitan sombras ligeras pero conservan los grises impresos
+  const bgInfo = backgroundGrid(d, W, H);
+  const { grid, gw, gh, b } = bgInfo;
+  // Mejorado y Grises quitan sombras y el tono de la luz, pero conservan los grises impresos
   // (recuadros, fotos). Texto y Blanco y negro blanquean todo el fondo.
   const gentle = filter === 'enhance' || filter === 'gray';
-  if (gentle) {
-    for (let ch = 0; ch < 3; ch++) {
-      const G = grid[ch];
-      const sorted = Array.from(G).sort((x, y) => x - y);
-      const floor = sorted[Math.floor(sorted.length * 0.9)] * 0.95;
-      for (let k = 0; k < G.length; k++) if (G[k] < floor) G[k] = floor;
-    }
-  }
+  if (gentle) protectPrinted(bgInfo);
   const n = [0, 0, 0];
   for (let y = 0; y < H; y++) {
     let gyf = (y + 0.5) / b - 0.5; if (gyf < 0) gyf = 0; if (gyf > gh - 1) gyf = gh - 1;
@@ -673,14 +806,14 @@ export function applyFilter(src, filter) {
         const v = Math.pow(clamp01((l - 0.3) / 0.6), 1.2) * 255;
         d[i] = d[i + 1] = d[i + 2] = v;
       } else if (filter === 'gray') {
-        const v = Math.pow(clamp01((l - 0.05) / 0.93), 1.1) * 255;
+        const v = tone(l) * 255;
         d[i] = d[i + 1] = d[i + 2] = v;
       } else if (filter === 'enhance') {
-        // Mejorado: papel blanco, colores y grises conservados, un poco más de contraste.
-        const lv = Math.pow(clamp01((l - 0.05) / 0.93), 1.1);
+        // Mejorado: papel blanco, tinta casi negra, grises impresos y colores (sellos, firmas) conservados.
+        const lv = tone(l);
         for (let ch = 0; ch < 3; ch++) {
-          let v = Math.pow(clamp01((n[ch] - 0.05) / 0.93), 1.1);
-          v = lv + (v - lv) * 1.25;
+          // El color se mide respecto a la luminosidad y se aplica sobre la tinta ya oscurecida.
+          const v = lv + (n[ch] - l) * 1.3 * (0.35 + 0.65 * lv);
           d[i + ch] = clamp01(v) * 255;
         }
       } else {
@@ -694,8 +827,9 @@ export function applyFilter(src, filter) {
       }
     }
   }
-  // 2) Enfoque.
-  sharpen(d, W, H, filter === 'bw' ? 1.2 : filter === 'text' ? 0.9 : 0.7);
+  // 2) Enfoque (radio según el tamaño de la página; umbral para no enfocar el ruido del papel).
+  const rad = Math.max(1, Math.round(Math.max(W, H) / 1400));
+  sharpen(d, W, H, filter === 'bw' ? 1.2 : filter === 'text' ? 1.0 : 0.9, rad, 3);
   // 3) Blanco y negro: umbral después de enfocar.
   if (filter === 'bw') for (let i = 0; i < d.length; i += 4) { const v = d[i] < 150 ? 0 : 255; d[i] = d[i + 1] = d[i + 2] = v; }
   og.putImageData(img, 0, 0);

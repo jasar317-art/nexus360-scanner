@@ -627,21 +627,24 @@ function backgroundGrid(d, W, H) {
   }
   for (let c = 0; c < 3; c++) for (let i = 0; i < cnt.length; i++) grid[c][i] /= cnt[i];
   // Máximo local: borra la influencia del texto (oscuro) en el fondo.
-  const dilate = (arr, r) => {
+  // Mínimo local después (cierre): las orillas de sombras y recuadros vuelven a su lugar.
+  const morph = (arr, r, isMax) => {
     const out = new Float32Array(arr.length);
     for (let y = 0; y < gh; y++) for (let x = 0; x < gw; x++) {
-      let m = 0;
+      let m = isMax ? -Infinity : Infinity;
       for (let dy = -r; dy <= r; dy++) {
         const yy = y + dy; if (yy < 0 || yy >= gh) continue;
         for (let dx = -r; dx <= r; dx++) {
           const xx = x + dx; if (xx < 0 || xx >= gw) continue;
-          const v = arr[yy * gw + xx]; if (v > m) m = v;
+          const v = arr[yy * gw + xx];
+          if (isMax ? v > m : v < m) m = v;
         }
       }
       out[y * gw + x] = m;
     }
     return out;
   };
+  const closing = (arr, r) => morph(morph(arr, r, true), r, false);
   const smooth = (arr, r) => {
     const out = new Float32Array(arr.length);
     for (let y = 0; y < gh; y++) for (let x = 0; x < gw; x++) {
@@ -657,8 +660,10 @@ function backgroundGrid(d, W, H) {
     }
     return out;
   };
-  for (let c = 0; c < 3; c++) grid[c] = smooth(dilate(grid[c], 2), 2);
-  return { grid, gw, gh, b, smooth };
+  // raw: solo sin texto (orillas todavía marcadas); grid: además suavizado.
+  const raw = grid.map(G => closing(G, 2));
+  for (let c = 0; c < 3; c++) grid[c] = smooth(raw[c], 2);
+  return { grid, raw, gw, gh, b, smooth };
 }
 
 // Superficie suave (polinomio cúbico) ajustada a las celdas marcadas: la luz sobre el papel.
@@ -717,15 +722,66 @@ function protectPrinted(bg) {
   if (!fitL) return;
   const fits = grid.map(G => fitSurface(G, mask, gw, gh));
   if (fits.some(f => !f)) return;
+  const shadow = shadowCells(bg, fitL);
   for (let c = 0; c < 3; c++) {
     const G = grid[c], F = fits[c];
     let gmax = 0;
     for (let i = 0; i < n; i++) if (G[i] > gmax) gmax = G[i];
-    // El fondo nunca baja de la luz ajustada (con 4 % de holgura para sombras locales):
+    // Fuera de las sombras el fondo nunca baja de la luz ajustada (con 4 % de holgura):
     // así lo impreso, y lo que rodea a un dibujo blanco dentro de un recuadro, no se blanquea.
-    for (let i = 0; i < n; i++) G[i] = Math.max(G[i], Math.min(F[i], gmax * 1.04) * 0.96);
+    // Dentro de una sombra se usa el tono local del papel: la sombra desaparece.
+    for (let i = 0; i < n; i++) if (!shadow[i]) G[i] = Math.max(G[i], Math.min(F[i], gmax * 1.04) * 0.96);
     grid[c] = smooth(G, 1);
   }
+}
+
+// Zonas más oscuras que la luz ajustada: ¿sombra o gris impreso?
+// Un recuadro o una foto impresa tienen la orilla recta y marcada: de una celda a la siguiente
+// se pasa del papel al gris completo. La sombra del teléfono o de la mano tiene la orilla
+// difusa: el tono baja poco a poco. Se mide el salto en la orilla de cada zona contra su profundidad.
+function shadowCells(bg, fitL) {
+  const { raw, gw, gh } = bg;
+  const n = gw * gh;
+  const L = new Float32Array(n), dark = new Uint8Array(n);
+  for (let i = 0; i < n; i++) {
+    L[i] = (raw[0][i] * 0.3 + raw[1][i] * 0.59 + raw[2][i] * 0.11) / Math.max(1, fitL[i]);
+    dark[i] = L[i] < 0.94 ? 1 : 0;
+  }
+  const label = new Int32Array(n).fill(-1), shadow = new Uint8Array(n);
+  const stack = [], cells = [];
+  for (let s = 0; s < n; s++) {
+    if (!dark[s] || label[s] >= 0) continue;
+    cells.length = 0;
+    let depth = 0, step = 0, edges = 0;
+    label[s] = s; stack.push(s);
+    while (stack.length) {
+      const p = stack.pop();
+      cells.push(p);
+      depth += 1 - L[p];
+      const x = p % gw, y = (p - x) / gw;
+      const nb = [x > 0 ? p - 1 : -1, x < gw - 1 ? p + 1 : -1, y > 0 ? p - gw : -1, y < gh - 1 ? p + gw : -1];
+      for (const q of nb) {
+        if (q < 0) continue;
+        if (dark[q]) { if (label[q] < 0) { label[q] = s; stack.push(q); } }
+        else { step += L[q] - L[p]; edges++; }
+      }
+    }
+    depth /= cells.length;
+    // Orilla difusa: el salto medio en la orilla es menos de la mitad de la profundidad.
+    const soft = !edges || step / edges < 0.5 * depth;
+    if (soft) for (const p of cells) shadow[p] = 1;
+  }
+  // La orilla de la sombra (penumbra) también es sombra.
+  const grown = new Uint8Array(shadow);
+  for (let y = 0; y < gh; y++) for (let x = 0; x < gw; x++) {
+    if (!shadow[y * gw + x]) continue;
+    for (let dy = -2; dy <= 2; dy++) for (let dx = -2; dx <= 2; dx++) {
+      const xx = x + dx, yy = y + dy;
+      if (xx >= 0 && yy >= 0 && xx < gw && yy < gh) grown[yy * gw + xx] = 1;
+    }
+  }
+  if (globalThis.__n360shadow) globalThis.__n360shadow = { L, dark, shadow: grown, gw, gh };
+  return grown;
 }
 
 // Máscara de enfoque sobre la luminosidad: letras más definidas.

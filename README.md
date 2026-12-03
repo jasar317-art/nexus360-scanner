@@ -19,6 +19,7 @@ Todo el procesamiento ocurre en el teléfono: no hay cuenta, servidor ni subida 
 - Páginas de baja resolución (cuadro de video en iPhone) se amplían a 2200 px con interpolación bicúbica antes de limpiar.
 - En iPhone el botón de disparo revisa 6 cuadros seguidos y se queda con el más nítido; para letra muy chica, **HD** usa la cámara del sistema.
 - Se recorta una franja fina de la orilla para que no se cuele el fondo.
+- v2.2.1: las sombras del teléfono o la mano (orilla difusa) se quitan; los grises impresos (orilla marcada) se conservan.
 - Banco de prueba: `npm run dev` y abrir `/test/filtros.html`.
 
 ## Comandos

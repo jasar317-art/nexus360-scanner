@@ -23,7 +23,7 @@ async function renderPdf(url) {
 
 // Foto de teléfono simulada: luz cálida/rosada, sombra en una esquina, desenfoque,
 // resolución de cuadro de video y ruido del sensor.
-function degrade(src, longSide) {
+function degrade(src, longSide, shadow = false) {
   const s = longSide / Math.max(src.width, src.height);
   const c = V.makeCanvas(src.width * s, src.height * s);
   const g = c.getContext('2d', { willReadFrequently: true });
@@ -36,8 +36,16 @@ function degrade(src, longSide) {
   for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
     const i = (y * W + x) * 4;
     // luz: más oscura abajo a la izquierda, ligeramente rosada
-    const light = 0.62 + 0.3 * (x / W) * 0.5 + 0.3 * (1 - y / H) * 0.6 - 0.12 * Math.exp(-((x - W * 0.2) ** 2 + (y - H * 0.85) ** 2) / (2 * (W * 0.25) ** 2));
+    let light = 0.62 + 0.3 * (x / W) * 0.5 + 0.3 * (1 - y / H) * 0.6 - 0.12 * Math.exp(-((x - W * 0.2) ** 2 + (y - H * 0.85) ** 2) / (2 * (W * 0.25) ** 2));
     const tint = [1.0, 0.86, 0.84];
+    if (shadow) {
+      // Sombra del teléfono / la mano: mancha café con orilla difusa en la parte de abajo.
+      const dx = (x - W * 0.55) / (W * 0.28), dy = (y - H * 0.8) / (H * 0.16);
+      const r = Math.hypot(dx, dy);
+      const k = r < 0.75 ? 1 : r > 1.15 ? 0 : (1.15 - r) / 0.4;
+      light *= 1 - 0.42 * k;
+      tint[2] = 0.84 - 0.12 * k; tint[1] = 0.86 - 0.05 * k;
+    }
     for (let ch = 0; ch < 3; ch++) {
       // tinta deslavada (el negro de una foto no es negro)
       const v = 40 + d[i + ch] * 0.84;
@@ -67,7 +75,11 @@ async function main() {
   const out = document.getElementById('out');
   out.textContent = '';
   const sources = [];
-  try { sources.push(['Recibo (simulado 1920)', degrade(await renderPdf('/test/privado/recibo.pdf'), 1500)]); } catch (e) { console.warn(e); }
+  try {
+    const pdf = await renderPdf('/test/privado/recibo.pdf');
+    sources.push(['Recibo con sombra', degrade(pdf, 1500, true)]);
+    sources.push(['Recibo (simulado 1920)', degrade(pdf, 1500)]);
+  } catch (e) { console.warn(e); }
   for (const n of (params.get('fotos') || 'cam1.jpg,prueba1.jpeg').split(',')) {
     try {
       const c = await V.blobToCanvas(await fetch('/test/fotos/' + n).then(r => r.blob()));
